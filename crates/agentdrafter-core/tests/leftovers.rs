@@ -213,6 +213,52 @@ fn clean_moves_them_into_superseded_keeping_their_names() {
 }
 
 #[test]
+fn changing_the_spelling_of_output_keeps_the_old_dwg_and_pdf_recognisable() {
+    let set = demo_set(&scratch("output-spelling").join("A"));
+    let settings = set.join("set.yaml");
+    let local = fs::read_to_string(&settings).unwrap();
+    fs::write(&settings, local.replace("output: dwg", "output: ../A/dwg")).unwrap();
+    built(&set, None);
+    plotted(&set, None);
+
+    // The old mark and stamp say `../../A`. The same folder now gives `..`.
+    fs::write(&settings, local).unwrap();
+    take_out(&set, "DEMO-003");
+    assert_eq!(by_plot_names(&set, None), listed("DEMO-003"));
+    assert_eq!(named(&built(&set, Some(true))), listed("DEMO-003"));
+    assert_eq!(
+        files_in(&set.join("dwg").join(SUPERSEDED_FOLDER)),
+        ["DEMO-003.dwg", "DEMO-003.pdf"]
+    );
+}
+
+#[test]
+fn switching_from_external_to_local_rows_keeps_the_old_dwg_and_pdf_recognisable() {
+    let dir = scratch("external-to-local-rows");
+    let set = demo_set(&dir.join("A"));
+    let settings = set.join("set.yaml");
+    let local = fs::read_to_string(&settings).unwrap();
+    fs::copy(set.join("rows.yaml"), dir.join("external-rows.yaml")).unwrap();
+    fs::write(
+        &settings,
+        local.replace("rows: rows.yaml", "rows: ../external-rows.yaml"),
+    )
+    .unwrap();
+    built(&set, None);
+    plotted(&set, None);
+
+    // The stamped external file still exists and still names DEMO-003.
+    fs::write(&settings, local).unwrap();
+    take_out(&set, "DEMO-003");
+    assert_eq!(named(&built(&set, None)), listed("DEMO-003"));
+    assert_eq!(by_plot_names(&set, Some(true)), listed("DEMO-003"));
+    assert_eq!(
+        files_in(&set.join("dwg").join(SUPERSEDED_FOLDER)),
+        ["DEMO-003.dwg", "DEMO-003.pdf"]
+    );
+}
+
+#[test]
 fn the_setting_cleans_unless_a_run_says_otherwise() {
     let set = demo_set(&scratch("setting").join("demo-set"));
     let settings = set.join("set.yaml");

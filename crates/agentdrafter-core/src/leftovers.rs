@@ -10,12 +10,11 @@
 //! the output folder, keeping their names, and never deletes them: a move
 //! never replaces a file already there.
 //!
-//! Only a file AgentDrafter made for this very set is ever a leftover: a
-//! DWG whose build mark names the set, as the set's own build writes it
-//! from its output folder, and a PDF whose stamp names one of the set's
-//! rows files. Any other file, an original among them, is never listed and
-//! never moved (ADR-0004). A file a row writes is told by the file itself,
-//! not by how its name compares: it is the file at a row's output path.
+//! Only a file AgentDrafter made for this very set is ever a leftover,
+//! as its build mark or PDF stamp shows. Any other file, an original among
+//! them, is never listed and never moved (ADR-0004). A file a row writes
+//! is told by the file itself, not by how its name compares: it is the
+//! file at a row's output path.
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -256,10 +255,6 @@ pub(crate) struct SetOutputs<'a> {
     pub folder: &'a Path,
     /// The set's output folder, joined onto its folder.
     pub output: &'a Path,
-    /// The set as its DWGs' build marks name it, from the output folder
-    /// ([`crate::set::set_in_mark`]); none when they name no set, and then
-    /// no DWG can be told to be this set's unless `set_id` is configured.
-    pub marked: Option<&'a str>,
     /// The set's explicit `id` from `set.yaml`, when configured (#234).
     pub set_id: Option<&'a str>,
     /// The set's rows files, as they were read.
@@ -569,10 +564,9 @@ fn resolves_unambiguously_to_set(set: &SetOutputs, written: &str) -> bool {
 /// - a renamed copy (`mark.sheet` disagrees with `candidate_sheet`) is never
 ///   a leftover (#234);
 /// - when `mark.set_id` is present, it must match `set.set_id`;
-/// - when `mark.set_id` is absent, `mark.set` must match `set.marked` AND
-///   unambiguously resolve from the physical output folder to `set.folder`
-///   (leaving outputs in symlinked/shared folders without explicit `id`s
-///   untouched) (#234).
+/// - when `mark.set_id` is absent, the path in the mark must resolve from
+///   the physical output folder to `set.folder`, however the settings now
+///   spell `output`.
 fn is_sets_dwg_file(
     set: &SetOutputs,
     candidate_sheet: &str,
@@ -592,18 +586,18 @@ fn is_sets_dwg_file(
     if let Some(mark_id) = mark.set_id.as_deref() {
         return Ok(set.set_id == Some(mark_id));
     }
-    let Some(marked) = set.marked else {
-        return Ok(false);
-    };
-    Ok(mark.set.as_deref() == Some(marked) && resolves_unambiguously_to_set(set, marked))
+    Ok(mark
+        .set
+        .as_deref()
+        .is_some_and(|path| resolves_unambiguously_to_set(set, path)))
 }
 
 /// Whether the PDF at `path`, already opened as `file`, is one plotted from
 /// the set as `candidate_sheet` (#234):
 /// - when the stamp carries `set` (`StampSet`), its `sheet` must match
 ///   `candidate_sheet`, and either `set.id` matches `set.set_id`, or (when
-///   `set.id` is absent) `set.path` matches `set.marked` and resolves
-///   unambiguously from the physical output folder to `set.folder`;
+///   `set.id` is absent) `set.path` resolves unambiguously from the physical
+///   output folder to `set.folder`. The current rows files play no part.
 /// - for legacy PDFs plotted before `stamp.set` existed (`stamp.set` is
 ///   `None`), only a PDF whose stamped rows file lives inside `set.folder`
 ///   (never an external shared rows file) is recognised, and only when this
@@ -629,12 +623,10 @@ fn is_sets_pdf_file(
         if let Some(stamp_id) = stamp_set.id.as_deref() {
             return Ok(set.set_id == Some(stamp_id));
         }
-        let Some(marked) = set.marked else {
-            return Ok(false);
-        };
-        return Ok(
-            stamp_set.path.as_deref() == Some(marked) && resolves_unambiguously_to_set(set, marked)
-        );
+        return Ok(stamp_set
+            .path
+            .as_deref()
+            .is_some_and(|path| resolves_unambiguously_to_set(set, path)));
     }
     if set.set_id.is_some() {
         return Ok(false);
@@ -2590,7 +2582,6 @@ mod tests {
         let set = SetOutputs {
             folder: &dir,
             output: &dir,
-            marked: None,
             set_id: None,
             rows_files: &[],
             sheets: vec!["CURRENT"],

@@ -454,7 +454,6 @@ fn plot_sheets(request: &PlotSetRequest, settings: &Settings) -> Result<PlotSetR
         &SetOutputs {
             folder,
             output: &output,
-            marked: marked.as_deref(),
             set_id: set.id.as_deref(),
             rows_files: &rows_files,
             sheets: rows.iter().map(|row| row.sheet.as_str()).collect(),
