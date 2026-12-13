@@ -36,7 +36,7 @@ use crate::description::{
 };
 use crate::dwg::{self, BuildMark};
 use crate::error::{Error, ErrorCode};
-use crate::leftovers::{leftovers, scan_error, Leftover, SetOutputs};
+use crate::leftovers::{leftovers, scan_error, Leftover, SetOutputs, SetOwner};
 use crate::model::Paper;
 use crate::reply::Reply;
 use crate::settings::Settings;
@@ -243,6 +243,11 @@ fn build_sheets(
         .in_file(&output)
     })?;
     let _output_lock = crate::leftovers::lock_output(&output)?;
+    let owner = SetOwner {
+        folder,
+        output: &output,
+        set_id: set.id.as_deref(),
+    };
     let marked = set_in_mark(folder, &set.output);
     let sheets: Vec<SheetOutcome> = rows
         .iter()
@@ -257,6 +262,7 @@ fn build_sheets(
                     &template,
                     &dwg,
                     &mark,
+                    Some(owner),
                     request.overwrite,
                     format,
                     version,
@@ -280,9 +286,7 @@ fn build_sheets(
     let built = sheets.iter().filter(|s| s.ok).count();
     let scan = leftovers(
         &SetOutputs {
-            folder,
-            output: &output,
-            set_id: set.id.as_deref(),
+            owner,
             rows_files: &rows_files,
             sheets: rows.iter().map(|row| row.sheet.as_str()).collect(),
         },

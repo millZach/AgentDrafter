@@ -71,6 +71,7 @@ use crate::error::{Error, ErrorCode};
 use crate::geometry::curve::Curve;
 use crate::geometry::{Reader, SnapRef};
 use crate::import::{drawing_unit, is_dxf, plan, write_plan, BlocksImported, Existing};
+use crate::leftovers::SetOwner;
 use crate::model::{BooleanOp, Object, Point3, Solid3D};
 use crate::set::{set_in_mark, sheet_mark, Notice, SET_SETTINGS_FILE};
 use crate::settings::Settings;
@@ -314,6 +315,14 @@ impl SetFiles {
             self.rows[k].sheet,
             self.format.extension()
         ))
+    }
+
+    fn owner(&self) -> SetOwner<'_> {
+        SetOwner {
+            folder: &self.folder,
+            output: &self.output,
+            set_id: self.set_id.as_deref(),
+        }
     }
 
     /// The build mark sheet `k`'s DWG carries, as `build` writes it.
@@ -12799,6 +12808,7 @@ fn validate(
         &files.templates[t].path,
         &dwg,
         &files.mark(k),
+        Some(files.owner()),
         true,
         files.format,
         files.dwg_version,
@@ -13631,6 +13641,7 @@ fn before_change(files: &SetFiles, k: usize, settings: &Settings) -> Result<Resu
             &template.path,
             &dwg,
             &files.mark(k),
+            Some(files.owner()),
             true,
             files.format,
             files.dwg_version,

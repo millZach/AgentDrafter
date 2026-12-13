@@ -272,7 +272,7 @@ fn render_within(
         vec![output]
     };
     for output in &outputs {
-        refuse_to_replace(source, output, request.overwrite, OutputKind::Png)?;
+        refuse_to_replace(source, output, request.overwrite, OutputKind::Png, None)?;
     }
     let mut reports = pages
         .iter()
