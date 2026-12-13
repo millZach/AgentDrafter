@@ -6,8 +6,8 @@
 //! otherwise, and streams a set's journal as it changes, whichever process
 //! changed it; and the MCP handshake works.
 //!
-//! Every server a test starts listens on the local machine only and is
-//! stopped by the test, when the value that holds it is dropped.
+//! Only the explicit opt-in test listens beyond loopback. Every server
+//! is stopped when the value that holds it is dropped.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -66,6 +66,12 @@ struct Http {
 
 impl Http {
     fn start(cwd: &Path, args: &[&str]) -> Self {
+        Self::try_start(cwd, args).unwrap()
+    }
+
+    // Read the first line before waiting for exit. If a refused bind ever
+    // succeeds, the test can still stop the server instead of hanging.
+    fn try_start(cwd: &Path, args: &[&str]) -> Result<Self, (ExitStatus, Value)> {
         let mut child = Command::new(BIN)
             .arg("serve")
             .args(args)
@@ -80,17 +86,19 @@ impl Http {
             .read_line(&mut line)
             .unwrap();
         let started: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(started["ok"], true, "{started}");
+        if started["ok"] != true {
+            return Err((child.wait().unwrap(), started));
+        }
         let address = started["result"]["address"]
             .as_str()
             .unwrap()
             .parse()
             .unwrap();
-        Self {
+        Ok(Self {
             child,
             address,
             started,
-        }
+        })
     }
 
     /// Sends one request and returns its status and JSON.
@@ -1106,14 +1114,34 @@ fn serve_listens_on_the_local_machine_and_needs_no_token_there() {
     assert_eq!(json["error"]["code"], "usage");
 
     let (_, help) = cli(&["help"], &dir);
-    assert!(help["result"]["commands"]["serve"]["usage"]
-        .as_str()
-        .unwrap()
-        .starts_with("agentdrafter serve"));
+    assert_eq!(
+        help["result"]["commands"]["serve"]["usage"],
+        "agentdrafter serve [--listen <address:port>] [--allow-insecure-http]"
+    );
     assert_eq!(
         help["result"]["commands"]["mcp"]["usage"],
         "agentdrafter mcp [--assistant [--set <drawing-set-folder>] [--looking-at <reply.json>]]"
     );
+}
+
+#[test]
+fn serve_requires_explicit_opt_in_beyond_loopback() {
+    let dir = scratch("non-loopback");
+    let Err((status, reply)) = Http::try_start(&dir, &["--listen", "0.0.0.0:0"]) else {
+        panic!("serve listened beyond loopback without permission");
+    };
+    assert_eq!(status.code(), Some(2), "{reply}");
+    assert_eq!(reply["error"]["code"], "usage");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains("--allow-insecure-http"), "{message}");
+    assert!(message.contains("TLS tunnel"), "{message}");
+
+    let http = Http::start(&dir, &["--listen", "0.0.0.0:0", "--allow-insecure-http"]);
+    let started = &http.started["result"];
+    assert!(http.address.ip().is_unspecified());
+    assert_eq!(started["local_only"], false);
+    assert_eq!(started["token_required"], true);
+    assert_eq!(started["token"].as_str().unwrap().len(), 64);
 }
 
 #[test]
