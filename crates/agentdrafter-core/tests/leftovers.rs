@@ -214,14 +214,19 @@ fn clean_moves_them_into_superseded_keeping_their_names() {
 
 #[test]
 fn changing_the_spelling_of_output_keeps_the_old_dwg_and_pdf_recognisable() {
-    let set = demo_set(&scratch("output-spelling").join("A"));
+    let set = demo_set(&scratch("output-spelling").join("set-a"));
     let settings = set.join("set.yaml");
     let local = fs::read_to_string(&settings).unwrap();
-    fs::write(&settings, local.replace("output: dwg", "output: ../A/dwg")).unwrap();
+    fs::write(
+        &settings,
+        local.replace("output: dwg", "output: ../set-a/dwg"),
+    )
+    .unwrap();
     built(&set, None);
     plotted(&set, None);
 
-    // The old mark and stamp say `../../A`. The same folder now gives `..`.
+    // The old mark and stamp say `../../set-a`. The same folder now gives `..`.
+    // DEMO-001 and DEMO-002 can still be overwritten, and DEMO-003 cleaned.
     fs::write(&settings, local).unwrap();
     take_out(&set, "DEMO-003");
     assert_eq!(by_plot_names(&set, None), listed("DEMO-003"));
@@ -801,6 +806,76 @@ fn a_read_only_leftover_moves_cleanly_and_rolls_back_cleanly() {
     set_ro(&sup.join("DEMO-003.pdf"), false);
 }
 
+/// Only DEMO-001 collides. The second set must still write DEMO-003.
+fn check_shared_overwrite(set_a: &Path, set_b: &Path, shared: &Path, ext: &str) {
+    take_out(set_a, "DEMO-003");
+    take_out(set_b, "DEMO-002");
+    built(set_a, None);
+    plotted(set_a, None);
+    let drawing = shared.join(format!("DEMO-001.{ext}"));
+    let pdf = shared.join("DEMO-001.pdf");
+    let original_drawing = fs::read(&drawing).unwrap();
+    let original_pdf = fs::read(&pdf).unwrap();
+
+    let report = build(set_b, None).result.unwrap();
+    assert_eq!((report.built, report.failed), (1, 1));
+    assert_eq!(report.sheets[0].sheet, "DEMO-001");
+    assert_eq!(
+        report.sheets[0].error.as_ref().unwrap().code,
+        ErrorCode::NotABuild
+    );
+    assert!(shared.join(format!("DEMO-003.{ext}")).is_file());
+
+    let report = plot(set_b, None).result.unwrap();
+    assert_eq!((report.plotted, report.failed), (1, 1));
+    assert_eq!(report.sheets[0].sheet, "DEMO-001");
+    assert_eq!(
+        report.sheets[0].error.as_ref().unwrap().code,
+        ErrorCode::NotAnOutput
+    );
+    assert!(shared.join("DEMO-003.pdf").is_file());
+
+    assert_eq!(fs::read(drawing).unwrap(), original_drawing);
+    assert_eq!(fs::read(pdf).unwrap(), original_pdf);
+    built(set_a, None);
+    plotted(set_a, None);
+}
+
+#[test]
+fn overwrite_respects_the_set_named_in_a_shared_output_folder() {
+    for ext in ["dwg", "dxf"] {
+        let dir = scratch(&format!("shared-overwrite-{ext}"));
+        let set_a = demo_set(&dir.join("set-a"));
+        let set_b = demo_set(&dir.join("set-b"));
+        for set in [&set_a, &set_b] {
+            fs::write(
+                set.join("set.yaml"),
+                format!("units: in\noutput: ../issued\nformat: {ext}\nrows: rows.yaml\n"),
+            )
+            .unwrap();
+        }
+        check_shared_overwrite(&set_a, &set_b, &dir.join("issued"), ext);
+    }
+}
+
+#[test]
+fn overwrite_respects_set_ids_in_a_linked_output_folder() {
+    let dir = scratch("linked-overwrite");
+    let shared = dir.join("shared");
+    fs::create_dir_all(&shared).unwrap();
+    let set_a = demo_set(&dir.join("set-a"));
+    let set_b = demo_set(&dir.join("set-b"));
+    for (set, id) in [(&set_a, "set-a"), (&set_b, "set-b")] {
+        link_folder(&shared, &set.join("dwg"));
+        fs::write(
+            set.join("set.yaml"),
+            format!("id: {id}\nunits: in\noutput: dwg\nrows: rows.yaml\n"),
+        )
+        .unwrap();
+    }
+    check_shared_overwrite(&set_a, &set_b, &shared, "dwg");
+}
+
 /// Two sets with `output: dwg` whose `dwg/` folders are linked to one shared
 /// directory both write `set=..`: without explicit `id`s their ownership is
 /// ambiguous so neither moves the other's outputs; with distinct `id`s in
@@ -829,13 +904,19 @@ fn linked_shared_output_folders_are_ambiguous_without_id_and_distinct_with_id() 
     assert_eq!(plotted(&set_a, None), []);
     assert_eq!(built(&set_b, None), []);
     assert_eq!(plotted(&set_b, None), []);
-    assert_eq!(built(&set_a, Some(true)), []);
-    assert_eq!(plotted(&set_a, Some(true)), []);
+    // Even set A cannot prove the ambiguous outputs are its own (#237).
+    let builds = build(&set_a, Some(true)).result.unwrap();
+    let plots = plot(&set_a, Some(true)).result.unwrap();
+    assert_eq!((builds.failed, plots.failed), (3, 3));
+    assert_eq!(builds.leftovers.unwrap(), []);
+    assert_eq!(plots.leftovers.unwrap(), []);
     assert!(shared.join("OTHER-001.dwg").is_file());
     assert!(shared.join("OTHER-001.pdf").is_file());
     assert!(!shared.join(SUPERSEDED_FOLDER).exists());
 
-    // Now give each set its own explicit `id` in `set.yaml` and rebuild/replot.
+    // Start with an empty folder so the new IDs are recorded on first write.
+    fs::rename(&shared, dir.join("ambiguous")).unwrap();
+    fs::create_dir(&shared).unwrap();
     for (set, id) in [(&set_a, "set-a"), (&set_b, "set-b")] {
         let settings = set.join("set.yaml");
         fs::write(
@@ -911,7 +992,9 @@ fn shared_external_rows_and_moved_nested_set_pdfs_are_never_claimed_by_another_s
     let start = shared_text.find("  - sheet: DEMO-003\n").unwrap();
     fs::write(&shared_rows, &shared_text[..start]).unwrap();
 
-    assert_eq!(plotted(&set_b, Some(true)), []);
+    let report = plot(&set_b, Some(true)).result.unwrap();
+    assert_eq!((report.plotted, report.failed), (0, 2));
+    assert_eq!(report.leftovers.unwrap(), []);
     assert!(jobs.join("issued/DEMO-003.pdf").is_file());
     assert!(!jobs.join("issued").join(SUPERSEDED_FOLDER).exists());
     assert_eq!(

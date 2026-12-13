@@ -249,14 +249,20 @@ pub enum LeftoverKind {
     Pdf,
 }
 
-/// What a set's outputs are, for finding its leftovers.
-pub(crate) struct SetOutputs<'a> {
+/// The set writing or cleaning files in a possibly shared output folder.
+#[derive(Clone, Copy)]
+pub(crate) struct SetOwner<'a> {
     /// The set's folder.
     pub folder: &'a Path,
     /// The set's output folder, joined onto its folder.
     pub output: &'a Path,
     /// The set's explicit `id` from `set.yaml`, when configured (#234).
     pub set_id: Option<&'a str>,
+}
+
+/// What a set's outputs are, for finding its leftovers.
+pub(crate) struct SetOutputs<'a> {
+    pub owner: SetOwner<'a>,
     /// The set's rows files, as they were read.
     pub rows_files: &'a [RowsFile],
     /// Each sheet the set's rows name.
@@ -352,12 +358,12 @@ fn find(set: &SetOutputs) -> Result<(DirHandle, Vec<Candidate>), Error> {
                  was looked for or moved: {e}"
             ),
         )
-        .in_file(set.output)
+        .in_file(set.owner.output)
     };
-    let output_dir = DirHandle::open_output(set.output).map_err(not_listed)?;
+    let output_dir = DirHandle::open_output(set.owner.output).map_err(not_listed)?;
     let written = Written::new(set);
     let mut found = Vec::new();
-    for entry in fs::read_dir(set.output).map_err(not_listed)? {
+    for entry in fs::read_dir(set.owner.output).map_err(not_listed)? {
         let entry = entry.map_err(not_listed)?;
         // A name that is not text is no sheet's: every sheet's name is.
         let Ok(name) = entry.file_name().into_string() else {
@@ -458,7 +464,7 @@ impl<'a> Written<'a> {
             })
             .collect();
         Written {
-            output: set.output,
+            output: set.owner.output,
             sheets: &set.sheets,
             names,
         }
@@ -543,30 +549,42 @@ fn is_sets_file(
     }
 }
 
-/// Whether `written` (a relative path back from the output folder to a set,
-/// such as `..` or `../demo-plant`) unambiguously resolves from the physical
-/// output directory to `set.folder`. When `set.output` is a link or junction
-/// to a shared directory, `..` from the physical directory points to the
-/// shared directory's parent rather than `set.folder`, so ownership without
-/// an explicit `set_id` is ambiguous and refused (#234).
-fn resolves_unambiguously_to_set(set: &SetOutputs, written: &str) -> bool {
-    let Some(real_output) = crate::set::physical(set.output) else {
-        return false;
-    };
-    let Some(target) = crate::set::follow(&real_output, written) else {
-        return false;
-    };
-    is_same_file(&target, set.folder)
+impl SetOwner<'_> {
+    /// An explicit ID takes precedence. Otherwise follow the recorded path
+    /// from the physical output folder, so a link to a shared folder does
+    /// not make `..` point back to every set using the link (#234, #235).
+    fn owns(self, id: Option<&str>, path: Option<&str>) -> bool {
+        if let Some(id) = id {
+            return self.set_id == Some(id);
+        }
+        let Some(written) = path else {
+            return false;
+        };
+        crate::set::physical(self.output)
+            .and_then(|from| crate::set::follow(&from, written))
+            .is_some_and(|target| is_same_file(&target, self.folder))
+    }
+
+    /// A mark or stamp with no set identity (e.g. `output: ../../issued`)
+    /// remains replaceable, though it cannot be claimed as a leftover.
+    pub(crate) fn can_replace(self, id: Option<&str>, path: Option<&str>) -> bool {
+        (id.is_none() && path.is_none()) || self.owns(id, path)
+    }
+
+    pub(crate) fn can_replace_pdf(self, output: &Path, stamp: &stamp::Stamp) -> bool {
+        if let Some(set) = &stamp.set {
+            return self.can_replace(set.id.as_deref(), set.path.as_deref());
+        }
+        // A legacy stamp can identify another set only through its rows.
+        stamped_rows_in_sets(output, stamp).all(|(_, folder)| is_same_file(&folder, self.folder))
+    }
 }
 
 /// Whether the DWG at `path`, already opened as `file`, is one the set built
 /// as `candidate_sheet`:
 /// - a renamed copy (`mark.sheet` disagrees with `candidate_sheet`) is never
 ///   a leftover (#234);
-/// - when `mark.set_id` is present, it must match `set.set_id`;
-/// - when `mark.set_id` is absent, the path in the mark must resolve from
-///   the physical output folder to `set.folder`, however the settings now
-///   spell `output`.
+/// - the mark must identify this set by ID or path (see [`SetOwner::owns`]).
 fn is_sets_dwg_file(
     set: &SetOutputs,
     candidate_sheet: &str,
@@ -583,23 +601,16 @@ fn is_sets_dwg_file(
     {
         return Ok(false);
     }
-    if let Some(mark_id) = mark.set_id.as_deref() {
-        return Ok(set.set_id == Some(mark_id));
-    }
-    Ok(mark
-        .set
-        .as_deref()
-        .is_some_and(|path| resolves_unambiguously_to_set(set, path)))
+    Ok(set.owner.owns(mark.set_id.as_deref(), mark.set.as_deref()))
 }
 
 /// Whether the PDF at `path`, already opened as `file`, is one plotted from
 /// the set as `candidate_sheet` (#234):
 /// - when the stamp carries `set` (`StampSet`), its `sheet` must match
-///   `candidate_sheet`, and either `set.id` matches `set.set_id`, or (when
-///   `set.id` is absent) `set.path` resolves unambiguously from the physical
-///   output folder to `set.folder`. The current rows files play no part.
+///   `candidate_sheet` and the stamp must identify this set by ID or path
+///   (see [`SetOwner::owns`]). The current rows files play no part.
 /// - for legacy PDFs plotted before `stamp.set` existed (`stamp.set` is
-///   `None`), only a PDF whose stamped rows file lives inside `set.folder`
+///   `None`), only a PDF whose stamped rows file lives inside this set's folder
 ///   (never an external shared rows file) is recognised, and only when this
 ///   set has no explicit `id`.
 fn is_sets_pdf_file(
@@ -620,26 +631,33 @@ fn is_sets_pdf_file(
         if stamp_set.sheet != candidate_sheet {
             return Ok(false);
         }
-        if let Some(stamp_id) = stamp_set.id.as_deref() {
-            return Ok(set.set_id == Some(stamp_id));
-        }
-        return Ok(stamp_set
-            .path
-            .as_deref()
-            .is_some_and(|path| resolves_unambiguously_to_set(set, path)));
+        return Ok(set
+            .owner
+            .owns(stamp_set.id.as_deref(), stamp_set.path.as_deref()));
     }
-    if set.set_id.is_some() {
+    if set.owner.set_id.is_some() {
         return Ok(false);
     }
-    Ok(stamp
+    let ours = stamped_rows_in_sets(path, &stamp).any(|(rows, folder)| {
+        is_same_file(&folder, set.owner.folder)
+            && (set.rows_files.iter().any(|f| is_same_file(&f.path, &rows)) || !rows.exists())
+    });
+    Ok(ours)
+}
+
+/// Each rows file in a legacy stamp for which a holding set can be found.
+fn stamped_rows_in_sets<'a>(
+    output: &'a Path,
+    stamp: &'a stamp::Stamp,
+) -> impl Iterator<Item = (PathBuf, PathBuf)> + 'a {
+    stamp
         .sources
         .iter()
         .filter(|source| source.kind == SourceKind::Rows)
-        .any(|source| {
-            let rows = stamp::resolve(path, &source.path);
-            set_holding(&rows).is_some_and(|folder| is_same_file(&folder, set.folder))
-                && (set.rows_files.iter().any(|f| is_same_file(&f.path, &rows)) || !rows.exists())
-        }))
+        .filter_map(move |source| {
+            let rows = stamp::resolve(output, &source.path);
+            set_holding(&rows).map(|folder| (rows, folder))
+        })
 }
 
 /// The folder of the set that holds the file at `path`: the nearest folder
@@ -663,7 +681,7 @@ fn clean_up(set: &SetOutputs, output_dir: &DirHandle, found: Vec<Candidate>) -> 
     clean_up_with(
         found,
         output_dir,
-        &set.output.join(SUPERSEDED_FOLDER),
+        &set.owner.output.join(SUPERSEDED_FOLDER),
         |kind, path, name, sheet, expected_id| {
             still_a_leftover(set, output_dir, kind, path, name, sheet, expected_id)
         },
@@ -866,7 +884,7 @@ fn still_a_leftover(
             return Err(changed("was replaced".to_owned()));
         }
     }
-    if is_current_output(set.output, &set.sheets, path, sheet, id) {
+    if is_current_output(set.owner.output, &set.sheets, path, sheet, id) {
         return Err(changed("became a current output of the set".to_owned()));
     }
     match is_sets_file(set, kind, sheet, path, &mut file) {
@@ -2580,9 +2598,11 @@ mod tests {
         fs::rename(&replacement, &file).unwrap();
 
         let set = SetOutputs {
-            folder: &dir,
-            output: &dir,
-            set_id: None,
+            owner: SetOwner {
+                folder: &dir,
+                output: &dir,
+                set_id: None,
+            },
             rows_files: &[],
             sheets: vec!["CURRENT"],
         };

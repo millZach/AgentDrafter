@@ -18,6 +18,7 @@ use crate::build::FileId;
 use crate::description::sheet_description_at;
 use crate::dwg;
 use crate::error::{Error, ErrorCode};
+use crate::leftovers::SetOwner;
 use crate::model::{Paper, RecordsOfKind, Sheet, UnresolvedMedia, UnresolvedXref};
 use crate::stamp::{self, SourceKind};
 use crate::units::Unit;
@@ -250,6 +251,7 @@ pub(crate) fn refuse_to_replace(
     output: &Path,
     overwrite: bool,
     kind: OutputKind,
+    owner: Option<SetOwner<'_>>,
 ) -> Result<(), Error> {
     if fs::symlink_metadata(output).is_err() {
         return Ok(());
@@ -288,6 +290,14 @@ pub(crate) fn refuse_to_replace(
             }
         });
     match replaceable {
+        Ok(stamp) if owner.is_some_and(|set| !set.can_replace_pdf(output, &stamp)) => Err(
+            Error::new(
+                ErrorCode::NotAnOutput,
+                "the existing PDF was not overwritten because its stamp could not confirm it \
+                 was plotted from this drawing set. Choose another output folder",
+            )
+            .in_file(output),
+        ),
         Ok(_) => Ok(()),
         Err(why) => Err(Error::new(
             ErrorCode::NotAnOutput,

@@ -34,7 +34,7 @@ use crate::description::{
 };
 use crate::draw::{self, Bounds, HatchCutShort, PageFrom};
 use crate::error::{Error, ErrorCode};
-use crate::leftovers::{leftovers, scan_error, Leftover, SetOutputs};
+use crate::leftovers::{leftovers, scan_error, Leftover, SetOutputs, SetOwner};
 use crate::model::Sheet;
 use crate::output::{
     object_counts, read_record, refuse_to_replace, write_whole, OutputKind, Record,
@@ -312,6 +312,7 @@ pub fn plot_with(request: &PlotRequest, settings: &Settings) -> Result<PlotRepor
         source,
         &output,
         request.overwrite,
+        None,
         &title,
         &style,
         None,
@@ -378,6 +379,11 @@ fn plot_sheets(request: &PlotSetRequest, settings: &Settings) -> Result<PlotSetR
         .in_file(&output)
     })?;
     let _output_lock = crate::leftovers::lock_output(&output)?;
+    let owner = SetOwner {
+        folder,
+        output: &output,
+        set_id: set.id.as_deref(),
+    };
     let marked = set_in_mark(folder, &set.output);
     let sheets: Vec<PlottedSheet> = rows
         .iter()
@@ -429,6 +435,7 @@ fn plot_sheets(request: &PlotSetRequest, settings: &Settings) -> Result<PlotSetR
                     &template,
                     &pdf,
                     request.overwrite,
+                    Some(owner),
                     &row.sheet,
                     sheet_style.as_ref(),
                     Some(stamp_set),
@@ -452,9 +459,7 @@ fn plot_sheets(request: &PlotSetRequest, settings: &Settings) -> Result<PlotSetR
     let plotted = sheets.iter().filter(|s| s.ok).count();
     let scan = leftovers(
         &SetOutputs {
-            folder,
-            output: &output,
-            set_id: set.id.as_deref(),
+            owner,
             rows_files: &rows_files,
             sheets: rows.iter().map(|row| row.sheet.as_str()).collect(),
         },
@@ -679,12 +684,13 @@ fn plot_record(
     source: &Path,
     output: &Path,
     overwrite: bool,
+    owner: Option<SetOwner<'_>>,
     title: &str,
     style: &(PlotStyle, PlotStyleUsed),
     stamp_set: Option<StampSet>,
     settings: &Settings,
 ) -> Result<PlotReport, Error> {
-    refuse_to_replace(source, output, overwrite, OutputKind::Pdf)?;
+    refuse_to_replace(source, output, overwrite, OutputKind::Pdf, owner)?;
     let (bytes, report) =
         render_pdf_record(record, source, output, title, style, stamp_set, settings)?;
     write_whole(output, &bytes, OutputKind::Pdf)?;

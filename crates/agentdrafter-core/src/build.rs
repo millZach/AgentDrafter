@@ -12,6 +12,7 @@ use crate::convert::{ConversionLoss, DwgVersion};
 use crate::description::{read_sheet_record_noting, SheetRecord};
 use crate::dwg::{self, BuildMark};
 use crate::error::{Error, ErrorCode};
+use crate::leftovers::SetOwner;
 use crate::settings::Settings;
 use crate::text::fonts::FontSubstitution;
 use crate::text::placement::SheetFonts;
@@ -205,6 +206,7 @@ pub fn build_with_options(
         description,
         &output,
         &alone,
+        None,
         request.overwrite,
         effective,
         version,
@@ -248,13 +250,14 @@ fn resolve_build_format(
 /// carrying the build mark `mark`: naming its drawing set, for a sheet of
 /// a set, and no set for a sheet built on its own. An existing file there
 /// is replaced only when `overwrite` is asked for and it carries
-/// AgentDrafter's build mark.
+/// AgentDrafter's build mark. For a set, any recorded owner must match.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_sheet_with_version(
     record: &SheetRecord,
     description: &Path,
     output: &Path,
     mark: &BuildMark,
+    owner: Option<SetOwner<'_>>,
     overwrite: bool,
     format: DrawingFormat,
     version: DwgVersion,
@@ -265,6 +268,7 @@ pub(crate) fn build_sheet_with_version(
         description,
         output,
         mark,
+        owner,
         overwrite,
         format,
         version,
@@ -290,6 +294,7 @@ pub(crate) fn prepare_sheet_with_version(
     description: &Path,
     output: &Path,
     mark: &BuildMark,
+    owner: Option<SetOwner<'_>>,
     overwrite: bool,
     format: DrawingFormat,
     version: DwgVersion,
@@ -310,7 +315,7 @@ pub(crate) fn prepare_sheet_with_version(
             )
             .in_file(output));
         }
-        refuse_unless_built(output)?;
+        refuse_unless_built(output, owner)?;
     }
 
     let has_shapes = record
@@ -378,15 +383,28 @@ pub(crate) fn prepare_sheet_with_version(
 /// Refuses to replace the file at `output` unless it is a DWG or DXF
 /// AgentDrafter built, as its build mark shows. Anything else may be an
 /// original, and an original is never overwritten.
-fn refuse_unless_built(output: &Path) -> Result<(), Error> {
+fn refuse_unless_built(output: &Path, owner: Option<SetOwner<'_>>) -> Result<(), Error> {
     let kind = if dwg::is_dxf_path(output) {
         "DXF"
     } else {
         "DWG"
     };
-    let why = match dwg::carries_build_mark(output) {
-        Ok(true) => return Ok(()),
-        Ok(false) => format!(
+    let why = match dwg::drawing_build_mark(output) {
+        Ok(Some(mark)) => {
+            if owner.is_none_or(|set| set.can_replace(mark.set_id.as_deref(), mark.set.as_deref()))
+            {
+                return Ok(());
+            }
+            return Err(Error::new(
+                ErrorCode::NotABuild,
+                format!(
+                    "the existing {kind} was not overwritten because its build mark could not \
+                     confirm it belongs to this drawing set. Choose another output folder"
+                ),
+            )
+            .in_file(output));
+        }
+        Ok(None) => format!(
             "the {kind} at the output path was not built by AgentDrafter: it does not carry \
              AgentDrafter's build mark"
         ),
