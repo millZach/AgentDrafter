@@ -408,8 +408,8 @@ for (const signal of signals) {
 }
 
 /** `agentdrafter serve` in the scratch folder, or `cwd`, with every line it printed; `env` its environment, by default this one's. */
-async function serve(listen, cwd = scratch, env = process.env) {
-  const child = spawn(bin, ['serve', '--listen', listen], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+async function serve(listen, cwd = scratch, env = process.env, extraArgs = []) {
+  const child = spawn(bin, ['serve', '--listen', listen, ...extraArgs], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   servers.add(child);
   child.on('exit', () => servers.delete(child));
   const lines = [];
@@ -679,7 +679,7 @@ const checks = {
 
   /** Beyond the local machine: the page needs no token, commands do. */
   async token() {
-    const server = await serve('0.0.0.0:0');
+    const server = await serve('0.0.0.0:0', scratch, process.env, ['--allow-insecure-http']);
     const b = await browser();
     try {
       const { started } = server;
