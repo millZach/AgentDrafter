@@ -389,13 +389,9 @@ fn refuse_unless_built(output: &Path, owner: Option<SetOwner<'_>>) -> Result<(),
     } else {
         "DWG"
     };
-    let why = match dwg::carries_build_mark(output) {
-        Ok(true) => {
-            let Some(owner) = owner else {
-                return Ok(());
-            };
-            if dwg::build_mark(output)
-                .is_some_and(|mark| owner.can_replace(mark.set_id.as_deref(), mark.set.as_deref()))
+    let why = match dwg::drawing_build_mark(output) {
+        Ok(Some(mark)) => {
+            if owner.is_none_or(|set| set.can_replace(mark.set_id.as_deref(), mark.set.as_deref()))
             {
                 return Ok(());
             }
@@ -408,7 +404,7 @@ fn refuse_unless_built(output: &Path, owner: Option<SetOwner<'_>>) -> Result<(),
             )
             .in_file(output));
         }
-        Ok(false) => format!(
+        Ok(None) => format!(
             "the {kind} at the output path was not built by AgentDrafter: it does not carry \
              AgentDrafter's build mark"
         ),

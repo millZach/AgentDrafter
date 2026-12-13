@@ -3179,17 +3179,15 @@ fn read_spline(spline: &DwgSpline, layer: String) -> Option<Spline> {
     })
 }
 
-/// Whether the DWG at `path` carries the build mark, that is, whether
-/// AgentDrafter built it. A file that cannot be read as a DWG is an error.
-/// Reads directly through `DwgReader` without the strict decode-report gate
-/// so `build --overwrite` on an existing AgentDrafter DWG is never refused
-/// for non-fatal reader diagnostics.
-pub(crate) fn carries_build_mark(path: &Path) -> Result<bool, Error> {
+/// Reads the build mark for overwrite checks, including the fallback in
+/// older DWGs' named objects dictionary. Non-fatal reader diagnostics
+/// alone do not prevent replacing a build.
+pub(crate) fn drawing_build_mark(path: &Path) -> Result<Option<BuildMark>, Error> {
     read_drawing(path).map(|drawing| {
-        mark_in(&drawing.summary_info.custom_properties).is_some()
-            || convert::read_nod_build_mark(&drawing)
+        mark_in(&drawing.summary_info.custom_properties).or_else(|| {
+            convert::read_nod_build_mark(&drawing)
                 .and_then(|val| mark_in(&[(BUILD_MARK.to_owned(), val)]))
-                .is_some()
+        })
     })
 }
 
@@ -3631,7 +3629,7 @@ fn read_file_bytes(path: &Path) -> Result<Vec<u8>, Error> {
 }
 
 /// Reads the DWG or DXF at `path` directly through `DwgReader` or `DxfReader`
-/// without the strict decode-report gate (used by `carries_build_mark` and
+/// without the strict decode-report gate (used by `drawing_build_mark` and
 /// `import-blocks`).
 fn read_drawing(path: &Path) -> Result<CadDocument, Error> {
     let is_dxf = is_dxf_path(path);
@@ -5182,7 +5180,7 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-            assert_eq!(carries_build_mark(&dwg), Ok(true), "{name}");
+            assert_eq!(drawing_build_mark(&dwg), Ok(Some(mark.clone())), "{name}");
             // The mark is one drawing property, as AutoCAD's DWGPROPS shows it.
             let drawing = read_drawing(&dwg).unwrap();
             assert_eq!(
@@ -5357,7 +5355,7 @@ mod tests {
         let original = dir.join("sheet.dwg");
         let bytes = DwgWriter::write_to_vec(&CadDocument::with_version(NEW_SHEET_VERSION)).unwrap();
         fs::write(&original, &bytes).unwrap();
-        assert_eq!(carries_build_mark(&original), Ok(false));
+        assert_eq!(drawing_build_mark(&original), Ok(None));
 
         let error = build(&BuildRequest {
             description,
