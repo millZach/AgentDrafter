@@ -238,22 +238,22 @@ fn changing_the_spelling_of_output_keeps_the_old_dwg_and_pdf_recognisable() {
 }
 
 #[test]
-fn switching_from_external_to_local_rows_keeps_the_old_dwg_and_pdf_recognisable() {
-    let dir = scratch("external-to-local-rows");
-    let set = demo_set(&dir.join("A"));
+fn switching_rows_files_keeps_the_old_dwg_and_pdf_recognisable() {
+    let set = demo_set(&scratch("switch-rows").join("A"));
     let settings = set.join("set.yaml");
-    let local = fs::read_to_string(&settings).unwrap();
-    fs::copy(set.join("rows.yaml"), dir.join("external-rows.yaml")).unwrap();
+    let original = fs::read_to_string(&settings).unwrap();
+    fs::create_dir(set.join("rows")).unwrap();
+    fs::copy(set.join("rows.yaml"), set.join("rows/first.yaml")).unwrap();
     fs::write(
         &settings,
-        local.replace("rows: rows.yaml", "rows: ../external-rows.yaml"),
+        original.replace("rows: rows.yaml", "rows: rows/first.yaml"),
     )
     .unwrap();
     built(&set, None);
     plotted(&set, None);
 
-    // The stamped external file still exists and still names DEMO-003.
-    fs::write(&settings, local).unwrap();
+    // The stamped file rows/first.yaml still exists and still names DEMO-003.
+    fs::write(&settings, original).unwrap();
     take_out(&set, "DEMO-003");
     assert_eq!(named(&built(&set, None)), listed("DEMO-003"));
     assert_eq!(by_plot_names(&set, Some(true)), listed("DEMO-003"));
@@ -958,39 +958,26 @@ fn a_copy_saved_under_another_name_is_not_listed_or_moved_as_a_leftover() {
     assert!(!dwg.join(SUPERSEDED_FOLDER).exists());
 }
 
-/// Two sets sharing an output folder and one external rows file cannot claim
+/// Two sets sharing an output folder and the same sheet names cannot claim
 /// each other's PDFs, and moving a nested set away does not let the outer set
 /// claim the nested set's PDFs (#234).
 #[test]
-fn shared_external_rows_and_moved_nested_set_pdfs_are_never_claimed_by_another_set() {
-    let dir = scratch("shared-rows-and-nested");
+fn shared_output_and_moved_nested_set_pdfs_are_never_claimed_by_another_set() {
+    let dir = scratch("shared-output-and-nested");
     let jobs = dir.join("jobs");
     let set_a = demo_set(&jobs.join("set-a"));
     let set_b = demo_set(&jobs.join("set-b"));
 
-    // Move rows.yaml to an external shared file `jobs/shared-rows.yaml` used by
-    // set_a, while set_b also points at it (then changes to its own rows).
-    let shared_rows = jobs.join("shared-rows.yaml");
-    fs::copy(set_a.join("rows.yaml"), &shared_rows).unwrap();
     for set in [&set_a, &set_b] {
         let settings = set.join("set.yaml");
         let text = fs::read_to_string(&settings).unwrap();
-        fs::write(
-            &settings,
-            text.replace("output: dwg", "output: ../issued")
-                .replace("rows: rows.yaml", "rows: ../shared-rows.yaml"),
-        )
-        .unwrap();
+        fs::write(&settings, text.replace("output: dwg", "output: ../issued")).unwrap();
     }
-    // Both sets share `jobs/issued` and the exact same external rows file
-    // `jobs/shared-rows.yaml`. Set A plots DEMO-001..003, then DEMO-003 is
-    // removed from the shared rows file. Set B must NOT claim Set A's PDF
-    // even while still using that same shared rows file; Set A cleans only its
-    // own PDF.
+    // Both sets name DEMO-001..003 in their own rows.yaml. Only A can
+    // clean its PDF when both sets drop DEMO-003.
     plotted(&set_a, None);
-    let shared_text = fs::read_to_string(&shared_rows).unwrap();
-    let start = shared_text.find("  - sheet: DEMO-003\n").unwrap();
-    fs::write(&shared_rows, &shared_text[..start]).unwrap();
+    take_out(&set_a, "DEMO-003");
+    take_out(&set_b, "DEMO-003");
 
     let report = plot(&set_b, Some(true)).result.unwrap();
     assert_eq!((report.plotted, report.failed), (0, 2));

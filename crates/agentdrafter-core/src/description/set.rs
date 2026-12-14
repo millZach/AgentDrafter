@@ -94,8 +94,6 @@ pub(crate) struct SetSettings {
     /// settings write it: a rows file or a folder of them. One, unless
     /// `rows` is a list.
     pub rows: Vec<RowsNamed>,
-    /// Whether `rows` is written as a list of paths, not as one path.
-    pub rows_listed: bool,
     /// Whether a build or a plot of the set moves its leftover outputs into
     /// `superseded/` unless a run asks otherwise: `clean: true`. False when
     /// the settings leave it out.
@@ -249,8 +247,7 @@ pub(super) fn parse_set_settings(text: &str) -> Result<SetSettings, Error> {
         },
     )?;
     let given = fields.require_text("rows")?;
-    let rows_listed = matches!(given.kind, Kind::Sequence(_));
-    let rows = if rows_listed {
+    let rows = if matches!(given.kind, Kind::Sequence(_)) {
         let items = sequence(given, "rows", "a list of rows files and folders of them")?;
         if items.is_empty() {
             return Err(bad_value(
@@ -361,7 +358,6 @@ pub(super) fn parse_set_settings(text: &str) -> Result<SetSettings, Error> {
         units,
         output: output.to_owned(),
         rows,
-        rows_listed,
         clean,
         plot_style,
         format,
@@ -457,13 +453,9 @@ pub(crate) fn read_rows_file_in(files: &dyn ReadFiles, found: RowsPath) -> Resul
 /// folder's `.yaml` files, not those of the folders in it, in the byte
 /// order of their names, so that every system lists them alike.
 ///
-/// Refused, at the path in the settings: a folder that holds no rows file;
-/// a file reached twice, by two paths or a path and a folder; and a list's
-/// path, a folder or a folder's file that leads outside the set's folder,
-/// as written or as the file system resolves it, or through a link, the
-/// file itself or a folder on its way in the set. One path that names a
-/// file, as settings that name one rows file write it, is read wherever it
-/// leads, as it always has been.
+/// Refuses a folder that holds no rows file, a file reached twice and any
+/// path that leads outside the set's folder or through a link. The error
+/// names the path in the settings, even for a file found in a folder.
 pub(crate) fn rows_paths(folder: &Path, settings: &SetSettings) -> Result<Vec<RowsPath>, Error> {
     // Keep each identity so comparing a new path doesn't reopen earlier files.
     struct Reached<'a> {
@@ -483,25 +475,18 @@ pub(crate) fn rows_paths(folder: &Path, settings: &SetSettings) -> Result<Vec<Ro
                 .in_file(&settings_file)
         };
         let path = folder.join(&named.written);
-        let is_folder = fs::metadata(&path).is_ok_and(|m| m.is_dir());
-        // A list's paths and a folder are plain files and folders in the
-        // set; one path that names a file is read as it always has been.
-        let kept_in_set = is_folder || settings.rows_listed;
         let outside = relative_to(folder, &path).split('/').next() == Some("..");
-        if outside && kept_in_set {
+        if outside {
             return Err(place(Error::new(
                 ErrorCode::BadValue,
                 format!(
-                    "`{}` is outside the drawing set's folder; the rows files a list or a folder \
-                     names are in the set's folder",
+                    "`{}` is outside the drawing set's folder. Use a rows file or folder inside it",
                     named.written
                 ),
             )));
         }
-        if kept_in_set {
-            plain_in_set(folder, &named.written).map_err(place)?;
-        }
-        let members = if is_folder {
+        plain_in_set(folder, &named.written).map_err(place)?;
+        let members = if path.is_dir() {
             let members = folder_members(&path, &named.written).map_err(|e| {
                 place(Error::new(
                     ErrorCode::ReadFailed,
@@ -565,11 +550,9 @@ pub(crate) fn rows_paths(folder: &Path, settings: &SetSettings) -> Result<Vec<Ro
     Ok(reached.into_iter().map(|entry| entry.rows).collect())
 }
 
-/// Refuses the rows file `written`, relative to the set's `folder`, that a
-/// list or a folder reaches, when the file itself or a folder on its way in
-/// the set is a link, a symbolic link or a junction, or when it leads
-/// outside the set's folder as the file system resolves it: a change set
-/// writes a rows file where it is, so it is a plain file in the set.
+/// A change set writes a rows file where it is. Refuse any symbolic link
+/// or junction along its path and any path the file system resolves
+/// outside the set's folder.
 fn plain_in_set(folder: &Path, written: &str) -> Result<(), Error> {
     let mut at = folder.to_owned();
     for part in written.split('/') {
@@ -581,9 +564,8 @@ fn plain_in_set(folder: &Path, written: &str) -> Result<(), Error> {
             return Err(Error::new(
                 ErrorCode::BadValue,
                 format!(
-                    "`{written}` leads through a link, `{}`; a rows file a list or a folder names \
-                     is a plain file in the drawing set's folder, reached through plain folders, \
-                     so that a change set writes it where it is",
+                    "`{written}` leads through a link, `{}`. Use a plain rows file or folder \
+                     in the drawing set's folder, reached through no link",
                     relative_to(folder, &at)
                 ),
             ));
@@ -594,8 +576,8 @@ fn plain_in_set(folder: &Path, written: &str) -> Result<(), Error> {
             return Err(Error::new(
                 ErrorCode::BadValue,
                 format!(
-                    "`{written}` is outside the drawing set's folder as the file system resolves \
-                     it; the rows files a list or a folder names are in the set's folder"
+                    "`{written}` resolves to a path outside the drawing set's folder. \
+                     Use a rows file or folder inside the set"
                 ),
             ));
         }

@@ -215,7 +215,7 @@ fn a_folder_gives_its_yaml_files_in_the_byte_order_of_their_names_and_no_other()
 }
 
 #[test]
-fn rows_that_name_no_file_a_file_twice_or_a_folder_outside_the_set_are_refused() {
+fn rows_that_name_no_file_or_a_file_twice_are_refused() {
     let set = two_kinds("refused");
     let settings = set.join("set.yaml").display().to_string();
 
@@ -254,13 +254,17 @@ fn rows_that_name_no_file_a_file_twice_or_a_folder_outside_the_set_are_refused()
         assert_eq!(e.field.as_deref(), Some("rows[1]"), "{rows}: {e:?}");
         assert!(e.message.contains(says), "{rows}: {e:?}");
     }
+}
 
-    // Outside the set's folder: a list's path, and a folder.
-    let outside = set.parent().unwrap().join("shared");
-    fs::create_dir_all(&outside).unwrap();
-    fs::copy(set.join("rows/areas.yaml"), outside.join("areas.yaml")).unwrap();
+#[test]
+fn a_rows_path_outside_the_set_is_refused_alone_or_in_a_list() {
+    let set = two_kinds("outside");
+    let parent = set.parent().unwrap();
+    fs::create_dir(parent.join("shared")).unwrap();
+    fs::copy(set.join("rows/areas.yaml"), parent.join("outside.yaml")).unwrap();
     for (rows, field) in [
-        ("[../shared/areas.yaml]", "rows[0]"),
+        ("../outside.yaml", "rows"),
+        ("[../outside.yaml]", "rows[0]"),
         ("[rows/schedules.yaml, rows/../../shared]", "rows[1]"),
         ("../shared", "rows"),
     ] {
@@ -273,10 +277,6 @@ fn rows_that_name_no_file_a_file_twice_or_a_folder_outside_the_set_are_refused()
             "{e:?}"
         );
     }
-    // One path that names one file is read wherever it leads, as it always
-    // has been.
-    rows_are(&set, "../shared/areas.yaml");
-    assert_eq!(sheets(&built(&set)), ["AREA-101", "AREA-102"]);
 }
 
 #[test]
@@ -527,7 +527,7 @@ fn refused_through_a_link(set: &Path, field: &str, through: &str) {
 }
 
 #[test]
-fn a_rows_file_a_list_or_a_folder_reaches_through_a_link_is_refused() {
+fn a_rows_path_through_a_link_is_refused_alone_or_in_a_list_or_folder() {
     let set = two_kinds("links");
     let elsewhere = set.parent().unwrap().join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
@@ -547,6 +547,8 @@ fn a_rows_file_a_list_or_a_folder_reaches_through_a_link_is_refused() {
     refused_through_a_link(&set, "rows[1]", "linked");
     rows_are(&set, "linked");
     refused_through_a_link(&set, "rows", "linked");
+    rows_are(&set, "linked/schedules.yaml");
+    refused_through_a_link(&set, "rows", "linked");
 
     // A folder in the set linked to another in the set.
     assert!(link(&set.join("rows"), &set.join("inner")));
@@ -565,9 +567,10 @@ fn a_rows_file_a_list_or_a_folder_reaches_through_a_link_is_refused() {
     rows_are(&set, "[more/schedules.yaml]");
     refused_through_a_link(&set, "rows[0]", "more/schedules.yaml");
 
-    // One path that names a file is read wherever it leads, as before.
-    rows_are(&set, "linked/schedules.yaml");
-    assert_eq!(sheets(&built(&set)), ["SCHED-201"]);
+    // A single file named directly, even when its link stays in the set.
+    assert!(link(&set.join("rows/areas.yaml"), &set.join("link.yaml")));
+    rows_are(&set, "link.yaml");
+    refused_through_a_link(&set, "rows", "link.yaml");
 }
 
 #[test]
