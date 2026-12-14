@@ -1203,10 +1203,11 @@ fn commit_entry(
     committed
 }
 
-/// Records a change set that changed nothing as a failed attempt, unless it
-/// was a dry run, which is not recorded, or it landed and its entry is
-/// recorded already. An attempt that cannot be recorded, such as on a
-/// folder that is not a drawing set, is left unrecorded: it changed nothing.
+/// Records a change set that changed nothing as a failed attempt, skipping
+/// dry runs and change sets already recorded. If another keep or discard
+/// ended the proposal, `outcome` becomes `proposal_ended` and nothing is
+/// recorded. An attempt that cannot be recorded, such as on a folder that
+/// is not a drawing set, is left unrecorded: it changed nothing.
 ///
 /// `attempted` is what the change set did to its sheets when its files
 /// could not be put in place: the sheets it would have landed on are
@@ -1220,7 +1221,7 @@ pub(super) fn record_failed_attempt(
     if request.dry_run {
         return;
     }
-    // A keep of a proposal that has ended was refused before it was tried.
+    // The commit may already have found that the proposal ended.
     if matches!(outcome, Err(e) if e.code == ErrorCode::ProposalEnded) {
         return;
     }
@@ -1281,6 +1282,12 @@ pub(super) fn record_failed_attempt(
     // An entry left pending is the next command's to roll back first.
     if pending(&entries).is_some() {
         return;
+    }
+    if let Some(keeping) = keeping {
+        if let Err(ended) = super::proposals::refuse_ended(&entries, keeping.proposal) {
+            *outcome = Err(ended);
+            return;
+        }
     }
     let number = next_number(&entries);
     let entry = Entry {
