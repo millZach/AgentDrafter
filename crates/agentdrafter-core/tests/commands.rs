@@ -694,6 +694,86 @@ fn read_through_the_registry_never_triggers_drawing_set_journal_recovery() {
 }
 
 #[test]
+fn the_assistants_reads_refuse_an_unfinished_commit_until_another_caller_recovers_it() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("commands-assistant-recovery");
+    let _ = std::fs::remove_dir_all(&dir);
+    let set = dir.join("demo-set");
+    demo_set::copy_demo_set(&set);
+    let moved = json!({"operations": [{"op": "move", "target": {"id": "DEMO-001/border"}, "by": [0.1, 0, 0]}]});
+    let change = json!({"set": set, "change_set": moved});
+    let landed = run("change", change.clone());
+    assert_eq!(landed["ok"], true, "{landed}");
+    let dwg = set.join("dwg").join("DEMO-001.dwg");
+    assert!(dwg.is_file());
+
+    // Leave the commit pending after its files have been put in place.
+    let journal = set.join(agentdrafter_core::JOURNAL_FILE);
+    let text = std::fs::read_to_string(&journal).unwrap();
+    let (rest, last) = text.trim_end().rsplit_once('\n').unwrap();
+    assert!(last.contains(r#""state":"done""#), "{last}");
+    std::fs::write(&journal, format!("{rest}\n")).unwrap();
+    let before = every_file(&set);
+
+    let assistant = |name: &str, input| {
+        plain(&find_command(name).unwrap().run_as_assistant(
+            input,
+            &Settings::default(),
+            Interface::Mcp,
+        ))
+    };
+    let reads = [
+        (
+            "query",
+            json!({"source": set, "query": {"kind": "find", "id": "DEMO-001/border"}}),
+        ),
+        ("check", json!({"source": set})),
+        ("journal", json!({"set": set})),
+    ];
+    let outputs = [
+        ("display-list", json!({"source": set, "sheet": "DEMO-001"})),
+        ("stale", json!({"output": dwg})),
+    ];
+    for (name, input) in reads.iter().chain(&outputs) {
+        let reply = assistant(name, input.clone());
+        assert_eq!(reply["ok"], false, "{name}: {reply}");
+        assert_eq!(reply["error"]["code"], "rollback_failed", "{name}: {reply}");
+        assert!(reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("outside the assistant"));
+        assert!(reply.get("rolled_back").is_none(), "{name}: {reply}");
+        assert_eq!(every_file(&set), before, "{name}");
+    }
+    let refused = assistant("change", change);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"]["code"], "usage", "{refused}");
+    assert!(refused.get("rolled_back").is_none(), "{refused}");
+    assert_eq!(every_file(&set), before);
+
+    // An original bypasses the registry's set check. Its own journal must
+    // refuse a torn line without cutting it off or creating a lock.
+    let original = dir.join("original.dwg");
+    std::fs::copy(&dwg, &original).unwrap();
+    let file = agentdrafter_core::original_journal_file(&original).unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"entry":"#).unwrap();
+    let before = every_file(&dir);
+    let reply = assistant("journal", json!({"set": original}));
+    assert_eq!(reply["error"]["code"], "rollback_failed", "{reply}");
+    assert!(reply.get("rolled_back").is_none(), "{reply}");
+    assert_eq!(every_file(&dir), before);
+
+    let recovered = run("journal", json!({"set": set}));
+    assert_eq!(recovered["ok"], true, "{recovered}");
+    assert_eq!(recovered["rolled_back"]["entry"], 1, "{recovered}");
+    for (name, input) in reads {
+        let reply = assistant(name, input);
+        assert_eq!(reply["ok"], true, "{name}: {reply}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn drawing_set_folder_ending_in_dwg_still_runs_journal_recovery_on_query_and_check() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("commands-set-ending-dwg");
     let _ = std::fs::remove_dir_all(&dir);

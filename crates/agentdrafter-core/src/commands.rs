@@ -24,7 +24,7 @@
 //! back an entry of the set's journal a commit that never finished left
 //! pending, as Zach decided on 2026-11-11, and its reply says so under
 //! `rolled_back`; when the rollback cannot complete, the command refuses.
-//! Since every interface runs its commands here, this holds for each.
+//! The assistant's reads refuse an unfinished commit without rolling it back.
 
 use std::path::{Path, PathBuf};
 
@@ -34,7 +34,10 @@ use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 
 use crate::build::{build_with_options, BuildRequest, DrawingFormat};
-use crate::change::{accept_with, recover, AcceptRequest, JournalRequest, UndoRequest};
+use crate::change::{
+    accept_with, journal_without_recovery, recover, refuse_unfinished, AcceptRequest,
+    JournalRequest, UndoRequest, Unfinished,
+};
 use crate::change::{
     change_set_schema, change_with, journal, operations, original_change_set_schema, undo,
     ChangeRequest,
@@ -136,6 +139,28 @@ impl Command {
     /// to the set: they roll nothing back, and are refused instead on a set
     /// whose journal holds such an entry.
     pub fn run(&self, input: Value, settings: &Settings, via: Interface) -> JsonReply {
+        self.run_inner(input, settings, via, false)
+    }
+
+    /// Like [`Self::run`], but refuses writes and never rolls back an
+    /// unfinished commit on the assistant's behalf.
+    pub fn run_as_assistant(&self, input: Value, settings: &Settings, via: Interface) -> JsonReply {
+        self.run_inner(input, settings, via, true)
+    }
+
+    fn run_inner(
+        &self,
+        input: Value,
+        settings: &Settings,
+        via: Interface,
+        assistant: bool,
+    ) -> JsonReply {
+        if assistant && self.access == Access::Writes {
+            return Reply::from(Err(Error::usage(format!(
+                "the drafter's assistant cannot run `{}` because it writes files",
+                self.name
+            ))));
+        }
         // A preview, and `propose` and `proposals`, write nothing to the
         // set, so they roll nothing back; each refuses a set whose journal
         // holds an unfinished commit instead.
@@ -162,6 +187,13 @@ impl Command {
             matches!(self.name, "look-at" | "looking-at" | "read") || dwg_source || dwg_original;
         let rolled_back = if previews || beside {
             None
+        } else if assistant {
+            if let Some(Err(error)) =
+                set_read(&input).map(|set| refuse_unfinished(&set, Unfinished::Assistant))
+            {
+                return Reply::from(Err(error));
+            }
+            None
         } else {
             match set_read(&input).map(|set| recover(&set)) {
                 Some(Err(error)) => return Reply::from(Err(error)),
@@ -170,6 +202,11 @@ impl Command {
             }
         };
         let outcome = match input {
+            // `journal` checks for unfinished commits itself, including on
+            // originals and when a commit started after the check above.
+            Value::Object(input) if assistant && self.name == "journal" => {
+                parse("journal", input).map(|request| sent(journal_without_recovery(&request)))
+            }
             Value::Object(input) => (self.run)(input, settings, via),
             other => Err(Error::usage(format!(
                 "the input to `{}` is a JSON object, not {}",
