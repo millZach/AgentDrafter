@@ -632,6 +632,34 @@ fn a_keep_lands_nothing_when_any_sheet_it_reaches_would_refuse_it() {
 }
 
 #[test]
+fn a_read_only_original_stops_a_template_edit_being_proposed() {
+    let set = demo_set("read-only-original");
+    let dwg = set.join("dwg/DEMO-002.dwg");
+    fs::write(&dwg, b"an original").unwrap();
+    let permissions = fs::metadata(&dwg).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&dwg, readonly).unwrap();
+    let reply = propose_with(
+        &ProposeRequest {
+            set: set.clone(),
+            change_set: move_border(),
+            by: None,
+        },
+        &Settings::default(),
+        Interface::Mcp,
+    );
+    fs::set_permissions(&dwg, permissions).unwrap();
+
+    let error = reply.unwrap_err();
+    assert_eq!(error.code, ErrorCode::SheetsFailed);
+    assert!(error.message.contains("DEMO-002"), "{error:?}");
+    assert!(error.message.contains("original"), "{error:?}");
+    assert!(error.message.contains("cannot be written"), "{error:?}");
+    assert!(!set.join(PROPOSALS_FOLDER).exists(), "nothing was recorded");
+}
+
+#[test]
 fn a_dwg_open_elsewhere_does_not_stop_a_template_edit_being_proposed() {
     // DEMO-002's DWG cannot be written, as one open in AutoCAD: a template
     // edit fails there and holds back DEMO-001 and DEMO-003. The records

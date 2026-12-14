@@ -1371,6 +1371,46 @@ fn a_file_at_a_sheets_path_that_agentdrafter_did_not_build_is_never_touched() {
 }
 
 #[test]
+fn a_read_only_dwg_that_is_not_a_build_of_this_set_reports_both_refusals() {
+    let set = demo_set("read-only-output");
+    let other = set.with_file_name("other");
+    demo_set::copy_demo_set(&other);
+    append(&other.join("set.yaml"), "id: other\n");
+    rebuild(&other);
+
+    let output = dwg(&set, "DEMO-002");
+    let foreign = fs::read(dwg(&other, "DEMO-002")).unwrap();
+    for (bytes, reason) in [
+        (b"an original".to_vec(), "original"),
+        (foreign, "belongs to this drawing set"),
+    ] {
+        fs::write(&output, &bytes).unwrap();
+        let permissions = fs::metadata(&output).unwrap().permissions();
+        let mut readonly = permissions.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&output, readonly).unwrap();
+        let reply = apply(
+            &set,
+            json!({"operations": [
+                {"op": "add_circle", "sheet": "DEMO-002", "center": [5, 5, 0], "radius": 0.5}
+            ]}),
+        );
+        fs::set_permissions(&output, permissions).unwrap();
+
+        let report = reply.result.unwrap();
+        let sheet = &report.sheets[0];
+        assert_eq!(sheet.sheet, "DEMO-002");
+        let error = sheet.error.as_ref().unwrap();
+        assert_eq!(error.code, ErrorCode::NotABuild);
+        assert_eq!(error.file.as_deref().map(Path::new), Some(output.as_path()));
+        assert!(error.message.contains("even before"), "{error:?}");
+        assert!(error.message.contains(reason), "{error:?}");
+        assert!(error.message.contains("cannot be written"), "{error:?}");
+        assert_eq!(fs::read(&output).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn a_partial_change_whose_mark_has_a_file_in_its_folders_place_does_not_land() {
     let set = demo_set("mark-unreadable");
     // A file where the mark's folder would go.

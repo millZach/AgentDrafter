@@ -12798,14 +12798,22 @@ fn validate(
     settings: &Settings,
     notices: &mut Vec<Notice>,
 ) -> Result<PreparedSheet, Error> {
-    let files = at.files;
-    let t = files.template_of[k];
     let record = sheet_record(at, rows, k, notices)?;
+    prepare_writable(at.files, k, &record, settings)
+}
+
+/// Check both refusals. A proposal may wait for a DWG to become writable,
+/// so a build error must keep its code even when the write check fails too.
+fn prepare_writable(
+    files: &SetFiles,
+    k: usize,
+    record: &SheetRecord,
+    settings: &Settings,
+) -> Result<PreparedSheet, Error> {
     let dwg = files.dwg(k);
-    writable(&dwg)?;
-    prepare_sheet_with_version(
-        &record,
-        &files.templates[t].path,
+    let prepared = prepare_sheet_with_version(
+        record,
+        &files.templates[files.template_of[k]].path,
         &dwg,
         &files.mark(k),
         Some(files.owner()),
@@ -12813,7 +12821,15 @@ fn validate(
         files.format,
         files.dwg_version,
         settings,
-    )
+    );
+    match (prepared, writable(&dwg)) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(write_err)) => Err(write_err),
+        (Err(build_err), Err(write_err)) => Err(Error {
+            message: format!("{}; also {}", build_err.message, write_err.message),
+            ..build_err
+        }),
+    }
 }
 
 /// Reads sheet `k` from the records in memory, adding what reading noticed
@@ -13633,22 +13649,7 @@ fn before_change(files: &SetFiles, k: usize, settings: &Settings) -> Result<Resu
         files.units,
         &mut Vec::new(),
     )
-    .and_then(|(record, _)| {
-        let dwg = files.dwg(k);
-        writable(&dwg)?;
-        prepare_sheet_with_version(
-            &record,
-            &template.path,
-            &dwg,
-            &files.mark(k),
-            Some(files.owner()),
-            true,
-            files.format,
-            files.dwg_version,
-            settings,
-        )
-        .map(|_| ())
-    });
+    .and_then(|(record, _)| prepare_writable(files, k, &record, settings).map(|_| ()));
     Ok(outcome)
 }
 
