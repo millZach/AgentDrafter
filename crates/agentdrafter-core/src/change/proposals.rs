@@ -163,6 +163,7 @@ pub struct KeepRequest {
     /// The drawing set's folder.
     pub set: PathBuf,
     /// The proposal, by its number.
+    #[serde(deserialize_with = "proposal_given")]
     pub proposal: u64,
     /// Who keeps it, in the caller's words; with none, the interface it
     /// came through.
@@ -192,6 +193,7 @@ pub struct DiscardRequest {
     /// The drawing set's folder.
     pub set: PathBuf,
     /// The proposal, by its number.
+    #[serde(deserialize_with = "proposal_given")]
     pub proposal: u64,
     /// Who discards it, in the caller's words; with none, the interface it
     /// came through.
@@ -254,6 +256,25 @@ pub(super) fn who(by: Option<&str>, via: Interface) -> Result<String, Error> {
         .at_field("by"));
     }
     Ok(by.trim().to_owned())
+}
+
+/// JSON Schema counts integral floats such as `1.0` as integers too.
+fn proposal_given<'de, D: serde::Deserializer<'de>>(given: D) -> Result<u64, D::Error> {
+    let number = serde_json::Number::deserialize(given)?;
+    if let Some(n) = number.as_u64().filter(|&n| n > 0) {
+        return Ok(n);
+    }
+    // u64::MAX rounds up to 2^64 as an f64, so the upper bound is exclusive.
+    number
+        .as_f64()
+        .filter(|n| (1.0..u64::MAX as f64).contains(n) && n.fract() == 0.0)
+        .map(|n| n as u64)
+        .ok_or_else(|| {
+            serde::de::Error::custom(format_args!(
+                "`proposal` must be an integer from 1 to {}",
+                u64::MAX
+            ))
+        })
 }
 
 /// Refuses a proposal's number below 1, as the input's schema does.
@@ -654,4 +675,20 @@ fn read(folder: &Path, number: u64) -> Result<Proposal, Error> {
         .in_file(&path));
     }
     Ok(proposal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_and_discard_read_integral_floats_as_proposal_numbers() {
+        for (number, expected) in [("1.0", 1), ("2.0", 2), ("1e0", 1)] {
+            let input = format!(r#"{{"set":"demo-set","proposal":{number}}}"#);
+            let keep: KeepRequest = serde_json::from_str(&input).unwrap();
+            let discard: DiscardRequest = serde_json::from_str(&input).unwrap();
+            assert_eq!(keep.proposal, expected);
+            assert_eq!(discard.proposal, expected);
+        }
+    }
 }

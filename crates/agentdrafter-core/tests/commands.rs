@@ -527,7 +527,7 @@ fn a_change_set_given_as_null_or_with_an_entry_is_refused_by_the_schema_and_the_
 fn a_proposal_s_schema_and_its_command_refuse_the_same_who_and_number() {
     // Each input the schema refuses, the command refuses as `usage`, and
     // each it takes, the command reads whole.
-    let cases = [
+    let mut cases = vec![
         (
             "propose",
             json!({"set": "missing", "change_set": {"operations": [{"op": "move", "target": {"id": "DEMO-001/border"}, "by": [1, 0, 0]}]}, "by": null}),
@@ -548,8 +548,6 @@ fn a_proposal_s_schema_and_its_command_refuse_the_same_who_and_number() {
             json!({"set": "missing", "proposal": 1, "by": "x".repeat(81)}),
             false,
         ),
-        ("keep", json!({"set": "missing", "proposal": 0}), false),
-        ("discard", json!({"set": "missing", "proposal": 0}), false),
         (
             "discard",
             json!({"set": "missing", "proposal": 1, "by": "Assistant (MCP)"}),
@@ -581,6 +579,24 @@ fn a_proposal_s_schema_and_its_command_refuse_the_same_who_and_number() {
             true,
         ),
     ];
+    for name in ["keep", "discard"] {
+        for (proposal, takes) in [
+            (json!(1.0), true),
+            (json!(u64::MAX), true),
+            (serde_json::from_str("18446744073709551616").unwrap(), false),
+            (json!(1e20), false),
+            (json!(1.5), false),
+            (json!(0), false),
+            (json!(0.0), false),
+            (json!(-1), false),
+            (json!(-1.0), false),
+            (json!("1"), false),
+            (json!(null), false),
+            (json!(true), false),
+        ] {
+            cases.push((name, json!({"set": "missing", "proposal": proposal}), takes));
+        }
+    }
     for (name, input, takes) in cases {
         let command = find_command(name).unwrap();
         let validator = jsonschema::validator_for(&command.input_schema()).unwrap();
