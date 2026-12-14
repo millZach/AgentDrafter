@@ -16,7 +16,7 @@ demo-set/
     proposals/             the proposals, one file each, <number>.json, and the lock a proposal is numbered under
 ```
 
-The journal sits beside the [inconsistent mark](change-sets.md#an-inconsistent-set) and the [proposals](change-sets.md#proposals) waiting. Once a set has a journal, the `.agentdrafter` folder stays when the mark is taken away.
+The journal sits beside the [inconsistent mark](change-sets.md#an-inconsistent-set) and the [proposals](change-sets.md#proposals) waiting. Once a set has a journal, the `.agentdrafter` folder stays when the mark is taken away. When `accept` issues a revision, it tries to remove the `<number>.json` files of proposals that already ended, but their journal entries remain and their numbers are never reused (#205).
 
 ## What it records
 

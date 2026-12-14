@@ -450,22 +450,26 @@ fn a_change_set_the_set_would_refuse_is_not_proposed() {
     }
 }
 
-#[test]
-fn a_proposal_waits_through_an_accept() {
-    let set = demo_set("through-accept");
-    let proposal = propose(&set, add_circle("DEMO-002"), None);
-    lands(&set, add_circle("DEMO-001"));
+fn accept(set: &Path, dry_run: bool) {
     let accepted = agentdrafter_core::accept_with(
         &agentdrafter_core::AcceptRequest {
-            set: set.clone(),
+            set: set.to_owned(),
             despite_failed_checks: true,
             newest_seen: None,
-            dry_run: false,
+            dry_run,
         },
         &Settings::default(),
         Interface::Cli,
     );
     assert!(accepted.ok, "{:#?}", accepted.error);
+}
+
+#[test]
+fn a_proposal_waits_through_an_accept() {
+    let set = demo_set("through-accept");
+    let proposal = propose(&set, add_circle("DEMO-002"), None);
+    lands(&set, add_circle("DEMO-001"));
+    accept(&set, false);
     assert_eq!(numbers(&set), [proposal]);
     let kept = keep(&set, proposal);
     assert!(kept.ok, "{:#?}", kept.error);
@@ -473,6 +477,67 @@ fn a_proposal_waits_through_an_accept() {
         journal_of(&set).can_undo,
         [kept.result.unwrap().change.journal_entry.unwrap()]
     );
+}
+
+#[test]
+fn accept_prunes_only_ended_proposals_and_never_reuses_their_numbers() {
+    let set = demo_set("prune-accepted");
+    let store = set.join(PROPOSALS_FOLDER);
+    let files = || {
+        let mut names: Vec<_> = fs::read_dir(&store)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+
+    assert_eq!(propose(&set, add_circle("DEMO-001"), Some("Assistant")), 1);
+    assert_eq!(propose(&set, add_circle("DEMO-002"), Some("Assistant")), 2);
+    assert_eq!(propose(&set, add_circle("DEMO-003"), Some("Assistant")), 3);
+    assert_eq!(propose(&set, move_border(), None), 4);
+    assert!(keep(&set, 1).ok);
+    discarded(&set, 2).unwrap();
+    let kept = keep(&set, 3).result.unwrap();
+    let undone = undo(&UndoRequest {
+        set: set.clone(),
+        change_set: kept.change.journal_entry.unwrap(),
+        newest_seen: None,
+        dry_run: false,
+    });
+    assert!(undone.ok, "{:#?}", undone.error);
+
+    let all = ["1.json", "2.json", "3.json", "4.json", "proposals.lock"];
+    assert_eq!(files(), all);
+    accept(&set, true);
+    assert_eq!(files(), all);
+    accept(&set, false);
+    assert_eq!(files(), ["4.json", "proposals.lock"]);
+    assert_eq!(numbers(&set), [4]);
+
+    let journal = journal_of(&set);
+    for (number, kept_by, discarded_by) in [
+        (1, Some("drafter"), None),
+        (2, None, Some("drafter")),
+        (3, Some("drafter"), None),
+    ] {
+        let entry = &journal.entries[number as usize - 1].recorded;
+        assert_eq!(entry.proposal, Some(number));
+        assert_eq!(entry.proposed_by.as_deref(), Some("Assistant"));
+        assert_eq!(entry.kept_by.as_deref(), kept_by);
+        assert_eq!(entry.discarded_by.as_deref(), discarded_by);
+        let kept = keep(&set, number).error.unwrap();
+        assert_eq!(kept.code, ErrorCode::ProposalEnded);
+        let discarded = discarded(&set, number).unwrap_err();
+        assert_eq!(discarded.code, ErrorCode::ProposalEnded);
+    }
+
+    discarded(&set, 4).unwrap();
+    lands(&set, add_circle("DEMO-002"));
+    assert_eq!(files(), ["4.json", "proposals.lock"]);
+    accept(&set, false);
+    assert_eq!(files(), ["proposals.lock"]);
+    assert_eq!(propose(&set, move_border(), None), 5);
 }
 
 #[test]

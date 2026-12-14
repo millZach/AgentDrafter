@@ -393,7 +393,14 @@ fn propose_inner(
         .map_err(|e| failed("open the proposals' lock", &lock_path, e))?;
     lock.lock()
         .map_err(|e| failed("take the proposals' lock", &lock_path, e))?;
-    let number = numbers(&store)?.last().copied().unwrap_or(0) + 1;
+    // An accept may have removed the file with the highest number.
+    let from_disk = numbers(&store)?.last().copied().unwrap_or(0);
+    let from_journal = journal::read_entries(folder)?
+        .iter()
+        .filter_map(|e| e.proposal)
+        .max()
+        .unwrap_or(0);
+    let number = from_disk.max(from_journal) + 1;
     let proposal = Proposal {
         proposal: number,
         by: by.clone(),
@@ -629,12 +636,45 @@ fn ends(entry: &Entry, number: u64) -> bool {
 }
 
 /// The proposals `entries` ended.
-fn ended(entries: &[Entry]) -> BTreeSet<u64> {
+fn ended<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> BTreeSet<u64> {
     entries
-        .iter()
+        .into_iter()
         .filter(|e| e.finished() && matches!(e.kind, EntryKind::ChangeSet | EntryKind::Discard))
         .filter_map(|e| e.proposal)
         .collect()
+}
+
+/// Removes the files of proposals that ended before the latest finished accept.
+/// The journal keeps their numbers and who kept or discarded them.
+pub(super) fn prune_accepted(folder: &Path, entries: &[Entry]) {
+    let Some(accepted_at) = entries
+        .iter()
+        .filter(|e| e.kind == EntryKind::Accept && e.finished())
+        .map(|e| e.entry)
+        .max()
+    else {
+        return;
+    };
+    let ended = ended(entries.iter().filter(|e| e.entry <= accepted_at));
+    if ended.is_empty() {
+        return;
+    }
+    let store = folder.join(PROPOSALS_FOLDER);
+    let Ok(meta) = fs::symlink_metadata(&store) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return;
+    }
+    for n in ended {
+        let path = store.join(format!("{n}.json"));
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_symlink() && meta.file_type().is_file() {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 /// The journal's newest entry, 0 for none.
@@ -647,8 +687,9 @@ fn waiting(folder: &Path, number: u64) -> Result<Proposal, Error> {
     read_set_settings(&folder.join(SET_SETTINGS_FILE))?;
     let store = folder.join(PROPOSALS_FOLDER);
     let all = numbers(&store)?;
+    let entries = journal::read_entries(folder)?;
+    refuse_ended(&entries, number)?;
     if !all.contains(&number) {
-        let entries = journal::read_entries(folder)?;
         let ended = ended(&entries);
         let open: Vec<u64> = all.into_iter().filter(|n| !ended.contains(n)).collect();
         let which = match open.as_slice() {
@@ -662,7 +703,6 @@ fn waiting(folder: &Path, number: u64) -> Result<Proposal, Error> {
         )
         .at_field("proposal"));
     }
-    refuse_ended(&journal::read_entries(folder)?, number)?;
     read(folder, number)
 }
 

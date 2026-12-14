@@ -1428,16 +1428,17 @@ pub(super) fn commit_accept(
     Ok(number)
 }
 
+/// Prunes unused undo states and the files of proposals ended before an accept.
+pub(super) fn prune(folder: &Path, entries: &[Entry]) {
+    prune_at(&folder.join(UNDO_STATES_FOLDER), entries);
+    super::proposals::prune_accepted(folder, entries);
+}
+
 /// Takes away every undo state that neither a change set that keeps its
 /// undo state needs, nor an entry left pending, whose rollback needs it:
 /// those of change sets pruned or undone, and any file left in the folder
 /// that is not an undo state. A file that cannot be taken away is left; it
 /// is needed by nothing.
-pub(super) fn prune(folder: &Path, entries: &[Entry]) {
-    prune_at(&folder.join(UNDO_STATES_FOLDER), entries);
-}
-
-/// Like [`prune`], pruning the undo-states folder at `store`.
 pub(super) fn prune_at(store: &Path, entries: &[Entry]) {
     let Ok(meta) = fs::symlink_metadata(store) else {
         return;
