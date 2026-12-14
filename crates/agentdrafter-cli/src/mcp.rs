@@ -948,7 +948,7 @@ mod tests {
         let set =
             std::env::temp_dir().join(format!("agentdrafter-mcp-recovery-{}", std::process::id()));
         let _ = fs::remove_dir_all(&set);
-        let journal = set.join(agentdrafter_core::JOURNAL_FILE);
+        let journal = set.join(".agentdrafter/journal.jsonl");
         fs::create_dir_all(journal.parent().unwrap()).unwrap();
         let settings = "units: in\noutput: dwg\nrows: rows.yaml\n";
         fs::write(set.join("set.yaml"), settings).unwrap();
@@ -980,7 +980,7 @@ mod tests {
             assert!(reply.get("rolled_back").is_none(), "{name}: {reply}");
             assert_eq!(fs::read_to_string(&journal).unwrap(), pending);
             assert_eq!(fs::read_to_string(set.join("set.yaml")).unwrap(), settings);
-            assert!(!set.join(agentdrafter_core::LOCK_FILE).exists());
+            assert!(!set.join(".agentdrafter/journal.lock").exists());
         }
 
         let result = call(&Server::default(), "journal", json!({"set": set}));
