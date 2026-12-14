@@ -292,8 +292,8 @@ Errors take the shape and codes a sheet description's do ([Errors](sheet-descrip
 
 ## What is not offered yet
 
-- Stamping an output with its revision. A set's sheets plot to PDF with `agentdrafter plot <folder>` ([plotting](plot.md#where-it-goes)), each stamped with its template, its own rows file and its block library.
-- The journal and undo across the set. Stable IDs, [queries](query.md) and [change sets](change-sets.md) across the set are built.
+Drawing sets already support [plotting to PDF](plot.md#the-stamp), [revision stamps on PDFs and PNGs](render.md#the-stamp), [stable IDs](change-sets.md#ids-stay-put), [queries](query.md), [change sets](change-sets.md) and the [journal, undo and accept](journal.md).
+
 - Numbering worked out across the set, such as `SHEET {n} OF {m}`; a value from the row put anywhere but an attribute's value or a text's contents, such as a position or a layer; and a default for a value a row leaves out. A row's own values inside other text are [built](#a-rows-value-inside-other-text).
 - One block library enforced for the whole set: each template names its own, in the set's unit.
 - Rendering a sheet from its template and row to PNG. A set's sheet renders as any DWG does, with `agentdrafter render <output>/<sheet>.dwg` ([Rendering](render.md)), and its PNG's stamp names the DWG; `render` refuses a template, since it holds values from a row.
