@@ -526,7 +526,18 @@ pub(crate) fn file_id_of_path(path: &Path) -> Option<FileId> {
 
 #[cfg(windows)]
 pub(crate) fn file_id_of_path(path: &Path) -> Option<FileId> {
-    let file = File::open(path).ok()?;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    // Only request attributes so an open writer need not share data reads.
+    // Backup semantics also lets us open directories.
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
     file_id_of_file(&file)
 }
 
@@ -559,9 +570,9 @@ pub(crate) fn symlink_file_id(meta: &fs::Metadata) -> FileId {
 
 /// Whether `a` and `b` name one file that is there, as the file system
 /// sees it: through links (including hard links), `..`, and case where the
-/// file system ignores case. On Unix `(dev, ino)` says; on Windows
-/// `GetFileInformationByHandle` says for files (with `canonicalize` fallback
-/// for directories); elsewhere `canonicalize` says.
+/// file system ignores case. Unix uses `(dev, ino)` and Windows uses
+/// `GetFileInformationByHandle` for files and directories. Windows falls
+/// back to `canonicalize` when an identity is unavailable, as used elsewhere.
 pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -643,4 +654,39 @@ pub(crate) fn beside(path: &Path, ending: &str) -> PathBuf {
         std::process::id(),
         NAMES.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_same_file_recognises_hard_links_but_distinguishes_copies() {
+        let dir = std::env::temp_dir().join(format!("agentdrafter-file-id-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        let original = dir.join("original");
+        let alias = dir.join("alias");
+        let copy = dir.join("copy");
+        fs::write(&original, b"same bytes").unwrap();
+        fs::hard_link(&original, &alias).unwrap();
+        fs::copy(&original, &copy).unwrap();
+
+        assert!(file_id_of_path(&dir).is_some());
+        {
+            // On Windows, hold the file open without sharing data reads.
+            #[cfg(windows)]
+            let _writer = {
+                use std::os::windows::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .share_mode(0)
+                    .open(&original)
+                    .unwrap()
+            };
+            assert!(is_same_file(&original, &alias));
+            assert!(!is_same_file(&original, &copy));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

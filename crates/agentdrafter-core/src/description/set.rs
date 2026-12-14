@@ -18,7 +18,7 @@ use super::strict_yaml::{self, index_path, key_path, Kind, Node, Pos};
 use super::{
     at, bad_value, read_file_in, scalar, sequence, unit, wrong_type, Disk, Fields, ReadFiles,
 };
-use crate::build::{is_same_file, DrawingFormat};
+use crate::build::{file_id_of_path, is_same_file, DrawingFormat, FileId};
 use crate::change::relative_to;
 use crate::convert::DwgVersion;
 use crate::error::{Error, ErrorCode};
@@ -461,9 +461,16 @@ pub(crate) fn read_rows_file_in(files: &dyn ReadFiles, found: RowsPath) -> Resul
 /// file, as settings that name one rows file write it, is read wherever it
 /// leads, as it always has been.
 pub(crate) fn rows_paths(folder: &Path, settings: &SetSettings) -> Result<Vec<RowsPath>, Error> {
+    // Keep each identity so comparing a new path doesn't reopen earlier files.
+    struct Reached<'a> {
+        rows: RowsPath,
+        plain: String,
+        id: Option<FileId>,
+        by: &'a RowsNamed,
+    }
+
     let settings_file = folder.join(SET_SETTINGS_FILE);
-    // Each file reached, with the path in the settings that reached it.
-    let mut reached: Vec<(String, PathBuf, &RowsNamed)> = Vec::new();
+    let mut reached: Vec<Reached> = Vec::new();
     for named in &settings.rows {
         let place = |error: Error| {
             error
@@ -517,10 +524,15 @@ pub(crate) fn rows_paths(folder: &Path, settings: &SetSettings) -> Result<Vec<Ro
         };
         for (written, path) in members {
             let plain = relative_to(folder, &path);
-            let first = reached
-                .iter()
-                .find(|(_, p, _)| relative_to(folder, p) == plain || is_same_file(p, &path));
-            if let Some((first_written, _, by)) = first {
+            let id = file_id_of_path(&path);
+            let first = reached.iter().find(|entry| {
+                entry.plain == plain
+                    || match (entry.id, id) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => is_same_file(&entry.rows.path, &path),
+                    }
+            });
+            if let Some(first) = first {
                 let how = |n: &RowsNamed, w: &str| {
                     if n.written == w {
                         format!("`{}`", n.field)
@@ -533,18 +545,20 @@ pub(crate) fn rows_paths(folder: &Path, settings: &SetSettings) -> Result<Vec<Ro
                     format!(
                         "the rows file `{written}` is reached twice, by {} and by {}; each rows \
                          file is named once, so that each of its rows is one sheet",
-                        how(by, first_written),
+                        how(first.by, &first.rows.written),
                         how(named, &written),
                     ),
                 )));
             }
-            reached.push((written, path, named));
+            reached.push(Reached {
+                rows: RowsPath { written, path },
+                plain,
+                id,
+                by: named,
+            });
         }
     }
-    Ok(reached
-        .into_iter()
-        .map(|(written, path, _)| RowsPath { written, path })
-        .collect())
+    Ok(reached.into_iter().map(|entry| entry.rows).collect())
 }
 
 /// Refuses the rows file `written`, relative to the set's `folder`, that a

@@ -232,6 +232,31 @@ fn rows_that_name_no_file_a_file_twice_or_a_folder_outside_the_set_are_refused()
 }
 
 #[test]
+fn two_hard_link_names_for_one_rows_file_are_refused_in_a_list_or_folder() {
+    let set = two_kinds("hard-links");
+    fs::hard_link(set.join("rows/areas.yaml"), set.join("rows/alias.yaml")).unwrap();
+
+    for rows in ["[rows/areas.yaml, rows/alias.yaml]", "rows"] {
+        rows_are(&set, rows);
+        let e = refused(&set);
+        assert_eq!(e.code, ErrorCode::DuplicateName, "{rows}: {e:?}");
+        assert!(e.message.contains("reached twice"), "{rows}: {e:?}");
+    }
+}
+
+#[test]
+fn identical_rows_files_are_read_separately_until_a_sheet_name_repeats() {
+    let set = two_kinds("copies");
+    fs::copy(set.join("rows/areas.yaml"), set.join("rows/alias.yaml")).unwrap();
+    rows_are(&set, "[rows/areas.yaml, rows/alias.yaml]");
+
+    let e = refused(&set);
+    assert_eq!(e.code, ErrorCode::DuplicateName, "{e:?}");
+    assert_eq!(e.field.as_deref(), Some("rows[0].sheet"));
+    assert!(e.message.contains("the sheet `AREA-101`"), "{e:?}");
+}
+
+#[test]
 fn a_sheet_named_in_two_rows_files_is_refused_naming_both_places() {
     let set = two_kinds("duplicate");
     let schedules = set.join("rows/schedules.yaml");
