@@ -1,11 +1,11 @@
-//! Plot styles: the pens a plot draws with, one for each AutoCAD colour
-//! index, each giving the colour and lineweight the index plots in.
+//! A plot style gives each AutoCAD colour index (CTB) or named style (STB)
+//! a pen. Plot and render follow its colour, grayscale, screening and
+//! lineweight.
 //!
-//! A plot style comes from a CTB file, AutoCAD's colour-dependent plot
-//! style table, such as AutoCAD's own `monochrome.ctb`. AutoCAD's CTB files
-//! are Autodesk's and never enter this repository (ADR-0008): they are read
-//! from the plot style folders a setting names, as fonts are, and tests
-//! write CTB files of their own. With no CTB named, a plot draws with the
+//! AutoCAD's CTB and STB files are Autodesk's and never enter this
+//! repository (ADR-0008). They are read from the plot style folders a
+//! setting names, as fonts are, and tests write files of their own.
+//! With no plot style named, a plot draws with the
 //! built-in monochrome style: every pen black, at the object's own
 //! lineweight, as `monochrome.ctb` plots.
 //!
@@ -29,15 +29,17 @@
 //!   value whose top byte is 0xC3, which ezdxf calls ACI, is red, green
 //!   and blue too, not a colour index. AutoCAD 2026 plotted a made-up CTB
 //!   so, pen by pen.
+//! - `color_policy`: bit `2` converts the plotted colour to BT.601 grayscale
+//!   before screening.
+//! - `screen` gives the percentage of ink, from 0 (white) to 100 (full colour).
 //! - `lineweight`: 0 plots the object's own lineweight; any other value `n`
 //!   plots with the lineweight at place `n - 1` of `custom_lineweight_table`,
 //!   counted from 0, so 1 is the table's first, 0 mm. AutoCAD 2026 plotted a
 //!   made-up CTB's pens of `lineweight` 20 and 25 at the table's 0.9 and
 //!   1.58 mm, its places 19 and 24.
 //!
-//! A pen's other settings, such as screening, grayscale, a linetype or a
-//! line end style, are not followed yet: the plot names each pen that sets
-//! one, so nothing is left out in silence.
+//! Plot and render report overrides of `linetype`, `end_style`, `join_style`
+//! and `fill_style`, and the table's `apply_factor`, under `not_followed`.
 
 use serde::Serialize;
 
@@ -65,6 +67,8 @@ const OBJECT_COLORS: [i64; 2] = [-1, -1_006_632_961];
 pub(crate) struct Pen {
     /// The colour the pen plots in; none for the object's own colour.
     pub color: Option<[u8; 3]>,
+    /// Whether to convert the plotted colour to grayscale before screening.
+    pub grayscale: bool,
     /// The lineweight in millimetres the pen plots with; none for the
     /// object's own lineweight.
     pub lineweight: Option<f64>,
@@ -78,6 +82,7 @@ impl Default for Pen {
     fn default() -> Self {
         Self {
             color: None,
+            grayscale: false,
             lineweight: None,
             screen: 100,
         }
@@ -122,6 +127,14 @@ pub struct NotFollowed {
     pub styles: Vec<String>,
 }
 
+/// Converts an RGB ink colour to grayscale using BT.601 luma.
+pub(crate) fn apply_grayscale(rgb: [u8; 3]) -> [u8; 3] {
+    let y = (0.299 * f64::from(rgb[0]) + 0.587 * f64::from(rgb[1]) + 0.114 * f64::from(rgb[2]))
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    [y, y, y]
+}
+
 /// Applies AutoCAD screening (`0..=100`) to an RGB ink colour on white paper:
 /// `100` keeps full strength, `0` is white, and `s` blends `s%` ink with
 /// `(100 - s)%` white.
@@ -146,6 +159,7 @@ impl PlotStyle {
             table: Table::Ctb(vec![
                 Pen {
                     color: Some([0, 0, 0]),
+                    grayscale: false,
                     lineweight: None,
                     screen: 100,
                 };
@@ -161,15 +175,12 @@ impl PlotStyle {
         matches!(self.table, Table::Stb { .. })
     }
 
-    /// The colour an object of colour index `color` (or 24-bit `true_color`,
-    /// #106) and optional named plot style `style_name` (for an STB) plots in,
-    /// with screening applied.
+    /// The colour a plot or render draws. The pen selects its own colour
+    /// or the object's, converts it to grayscale if requested, then screens it.
     ///
-    /// As AutoCAD plots: a colour-dependent plot style (CTB, including
-    /// monochrome) maps ACI 1..=255 only, so a true-colour object bypasses CTB
-    /// completely and plots in its own `[r, g, b]` colour with no screening.
-    /// Under a named plot style (STB), the named style still applies, using
-    /// `[r, g, b]` when the style's colour is "Use object color".
+    /// A CTB (including monochrome) maps only colour indexes 1..=255.
+    /// True-colour objects bypass it entirely and keep their RGB colour.
+    /// An STB applies the named style to indexed and true-colour objects alike.
     pub(crate) fn color_for(
         &self,
         color: Color,
@@ -183,7 +194,12 @@ impl PlotStyle {
         let base = pen
             .color
             .unwrap_or_else(|| true_color.unwrap_or_else(|| color.on_paper()));
-        apply_screen(base, pen.screen)
+        let ink = if pen.grayscale {
+            apply_grayscale(base)
+        } else {
+            base
+        };
+        apply_screen(ink, pen.screen)
     }
 
     /// The colour an object of colour index `color` plots in (CTB or STB
@@ -406,8 +422,10 @@ impl PlotStyle {
                     ));
                 }
             };
+            let policy = number("color_policy")?.unwrap_or(1);
             let pen = Pen {
                 color: plotted,
+                grayscale: (policy & 2) != 0,
                 lineweight,
                 screen,
             };
@@ -445,16 +463,6 @@ impl PlotStyle {
                 u8::try_from(place + 1).expect("a colour index is at most 255")
             };
 
-            let policy = number("color_policy")?.unwrap_or(1);
-            if policy & 2 != 0 {
-                let meaning =
-                    "grayscale: the pen plots its colour as a grey; here it plots in its colour";
-                if let Some(ref name) = style_name {
-                    note("color_policy", meaning, None, Some(name.clone()));
-                } else {
-                    note("color_policy", meaning, Some(color_idx), None);
-                }
-            }
             let checks: [(&'static str, i64, &'static str); 4] = [
                 (
                     "linetype",
@@ -620,7 +628,10 @@ mod ctb;
 
 #[cfg(test)]
 mod tests {
-    use super::ctb::{ctb_file, made_up_ctb_text, made_up_stb, rgb, BLACK, OBJECT_COLOR};
+    use super::ctb::{
+        ctb_file, made_up_ctb_text, made_up_stb, made_up_stb_text, rgb, stb_file, BLACK,
+        OBJECT_COLOR,
+    };
     use super::*;
 
     #[test]
@@ -788,6 +799,47 @@ mod tests {
         assert_eq!(style.color(Color(2)), [191, 191, 241]);
         assert_eq!(apply_screen([0, 0, 0], 0), [255, 255, 255]);
         assert_eq!(apply_screen([12, 34, 56], 100), [12, 34, 56]);
+    }
+
+    #[test]
+    fn ctb_grayscale_uses_the_plotted_colour_before_screening() {
+        let text = made_up_ctb_text(
+            &[
+                (1, OBJECT_COLOR, 0),
+                (2, rgb(10, 20, 30), 0),
+                (3, OBJECT_COLOR, 0),
+                (5, OBJECT_COLOR, 0),
+            ],
+            "",
+        )
+        .replace("color_policy=5", "color_policy=3");
+        let style = PlotStyle::parse_ctb(&ctb_file(&text)).unwrap();
+        assert!(style.not_followed.is_empty());
+        assert_eq!(style.color(Color(1)), [76; 3]); // Red
+        assert_eq!(style.color(Color(3)), [150; 3]); // Green
+        assert_eq!(style.color(Color(5)), [29; 3]); // Blue
+        assert_eq!(style.color(Color(2)), [18; 3]); // Custom pen colour
+
+        let text = text.replacen("screen=100", "screen=50", 1);
+        let screened = PlotStyle::parse_ctb(&ctb_file(&text)).unwrap();
+        assert!(screened.not_followed.is_empty());
+        assert_eq!(screened.color(Color(1)), [166; 3]);
+        let orange = [255, 128, 0];
+        assert_eq!(screened.color_for(Color(1), Some(orange), None), orange);
+    }
+
+    #[test]
+    fn stb_grayscale_screens_indexed_and_true_colours() {
+        let text = made_up_stb_text(&[("Half", OBJECT_COLOR, 0, 50)], "")
+            .replace("color_policy=5", "color_policy=3");
+        let style = PlotStyle::parse_stb(&stb_file(&text)).unwrap();
+        assert!(style.not_followed.is_empty());
+        let orange = Some([255, 128, 0]);
+        assert_eq!(style.color_for(Color(1), None, None), [76; 3]);
+        assert_eq!(style.color_for(Color(1), orange, None), [151; 3]);
+        assert_eq!(style.color_for(Color(1), None, Some("Half")), [166; 3]);
+        // Screening orange first would give 204 instead of 203.
+        assert_eq!(style.color_for(Color(1), orange, Some("Half")), [203; 3]);
     }
 
     #[test]
