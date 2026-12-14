@@ -31,15 +31,28 @@ pub(super) fn block_library_property() -> Value {
 /// folders, as `blocks.rs` reads one, with `description`, where it is
 /// required.
 pub(super) fn relative_path_property(description: String) -> Value {
-    let forbidden = FORBIDDEN_IN_PATHS.replace('\\', "\\\\");
-    let part = format!("[^/{forbidden}{CONTROL}]+");
     json!({
         "description": description,
         "anyOf": [
-            { "type": "string", "pattern": format!("^{part}(/{part})*$") },
+            { "type": "string", "pattern": relative_path_pattern() },
             { "type": ["number", "boolean"] },
         ],
     })
+}
+
+/// A relative path that must stay a string when YAML resolves scalar types.
+pub(super) fn relative_path_string_property(description: String) -> Value {
+    json!({
+        "description": description,
+        "type": "string",
+        "pattern": relative_path_pattern(),
+    })
+}
+
+fn relative_path_pattern() -> String {
+    let forbidden = FORBIDDEN_IN_PATHS.replace('\\', "\\\\");
+    let part = format!("[^/{forbidden}{CONTROL}]+");
+    format!("^{part}(/{part})*$")
 }
 
 /// Adds to `defs` the cell a block's text and attribute definitions take,

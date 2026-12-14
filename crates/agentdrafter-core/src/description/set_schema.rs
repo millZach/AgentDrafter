@@ -9,7 +9,7 @@
 
 use serde_json::{json, Value};
 
-use super::block_schema::{relative_path_property, CONTROL};
+use super::block_schema::{relative_path_property, relative_path_string_property, CONTROL};
 use super::objects::OBJECT_TYPES;
 use super::schema::{object_choices, optional_text, sheet_description_schema, SUBSET, TEXT_TYPES};
 use super::set::{
@@ -107,7 +107,7 @@ pub(crate) fn set_schema() -> Value {
 /// The settings' `rows`: one path, of a rows file or a folder of them, or
 /// a list of such paths.
 fn rows_property() -> Value {
-    let mut property = relative_path_property(
+    let description =
         "The files the set's rows are in, relative to the set's folder, with / between \
          folders: one rows file, such as rows.yaml; a folder of them, such as rows, which gives \
          the .yaml files in it, not those in its folders, in the byte order of their names; or \
@@ -115,19 +115,19 @@ fn rows_property() -> Value {
          rows of each file in turn, in the order given, and a sheet's name is given once across \
          them all. No path is listed twice and no file is reached twice, and a folder, or a \
          path in a list, is a plain folder or file in the set's folder, reached through no link. \
-         Each file's schema is `agentdrafter schema rows`."
-            .to_owned(),
-    );
-    let item = relative_path_property(
+         Each file's schema is `agentdrafter schema rows`.";
+    let path = relative_path_string_property(
         "The path of a rows file, or of a folder of them, relative to the set's folder, such \
-         as rows/loops.yaml or rows."
+         as rows/loops.yaml or rows. Quote a path that looks like a number or a boolean."
             .to_owned(),
     );
-    property["anyOf"]
-        .as_array_mut()
-        .expect("a path's schema is a choice")
-        .push(json!({ "type": "array", "minItems": 1, "uniqueItems": true, "items": item }));
-    property
+    json!({
+        "description": description,
+        "anyOf": [
+            path,
+            { "type": "array", "minItems": 1, "uniqueItems": true, "items": path },
+        ],
+    })
 }
 
 /// The schema of a drawing set's rows file.

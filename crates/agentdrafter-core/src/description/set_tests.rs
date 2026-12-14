@@ -639,7 +639,7 @@ fn the_set_schema_accepts_exactly_the_settings_the_reader_accepts() {
             true,
         ),
         (&ROWS, "[rows]", json!(["rows"]), true),
-        (&ROWS, "[2026]", json!([2026]), true),
+        (&ROWS, "[2026]", json!([2026]), false),
         (&ROWS, "[]", json!([]), false),
         (&ROWS, "['/a.yaml']", json!(["/a.yaml"]), false),
         (&ROWS, "[a.yaml, null]", json!(["a.yaml", null]), false),
