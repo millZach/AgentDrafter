@@ -939,6 +939,9 @@ fn watch_kind(set: &Path) -> WatchKind {
     }
 }
 
+type FileStamp = Option<(u64, SystemTime)>;
+type Listed = Vec<(String, FileStamp)>;
+
 fn stream_journal(
     stream: &mut TcpStream,
     set: &Path,
@@ -953,10 +956,9 @@ fn stream_journal(
     let proposals = find_command("proposals").expect("the registry holds `proposals`");
     let guides = find_command("guides").expect("the registry holds `guides`");
     let kind = watch_kind(set);
-    type FileStamp = Option<(u64, SystemTime)>;
-    type Listed = Vec<(String, FileStamp)>;
     type Seen = (FileStamp, Listed, Listed);
     let mut seen: Option<Seen> = None;
+    let mut seen_highest_proposal: Option<u64> = None;
     let (mut sent, mut sent_proposals): (Option<String>, Option<String>) = (None, None);
     let mut sent_guides: Option<String> = None;
     let mut said = Instant::now();
@@ -980,7 +982,6 @@ fn stream_journal(
         if seen.as_ref() != Some(&now) {
             let journal_moved = seen.as_ref().is_none_or(|s| s.0 != now.0);
             let guides_moved = journal_moved || seen.as_ref().is_none_or(|s| s.2 != now.2);
-            seen = Some(now);
             let input = serde_json::json!({ "set": set });
             if journal_moved {
                 let reply = journal.run(input.clone(), settings, Interface::Http);
@@ -1000,9 +1001,10 @@ fn stream_journal(
                 }
             }
             if matches!(kind, WatchKind::Set(_)) {
+                let proposal_created = observe_proposals(&now.1, &mut seen_highest_proposal);
                 let reply = proposals.run(input.clone(), settings, Interface::Http);
                 let data = serde_json::to_string(&reply).expect("a reply serializes to JSON");
-                if sent_proposals.as_ref() != Some(&data) {
+                if sent_proposals.as_ref() != Some(&data) || proposal_created {
                     let event = format!("event: proposals\ndata: {data}\n\n");
                     Deadline::after(limit).write(stream, event.as_bytes())?;
                     sent_proposals = Some(data);
@@ -1021,6 +1023,7 @@ fn stream_journal(
                     }
                 }
             }
+            seen = Some(now);
         } else if said.elapsed() >= KEEP_ALIVE {
             Deadline::after(limit).write(stream, b": still watching\n\n")?;
             said = Instant::now();
@@ -1032,15 +1035,31 @@ fn stream_journal(
     }
 }
 
+/// A proposal made and ended between polls leaves the waiting list unchanged.
+/// Its numbered file still records its creation. The first poll sets the
+/// baseline, which never falls when older files disappear.
+fn observe_proposals(files: &[(String, FileStamp)], seen_highest: &mut Option<u64>) -> bool {
+    let highest = files
+        .iter()
+        .filter_map(|(name, _)| name.strip_suffix(".json"))
+        .filter(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit()))
+        .filter_map(|stem| stem.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    let created = seen_highest.is_some_and(|prev| highest > prev);
+    *seen_highest = Some(seen_highest.map_or(highest, |prev| prev.max(highest)));
+    created
+}
+
 /// The files of the set's proposals, or its guides, in `folder`, with each
 /// file's length and modification time, which change when one is added or
 /// updated (such as a guide ended); none when it has none.
-fn listed_state(set: &Path, folder: &str) -> Vec<(String, Option<(u64, SystemTime)>)> {
+fn listed_state(set: &Path, folder: &str) -> Listed {
     let dir = set.join(folder);
     let Ok(listing) = fs::read_dir(&dir) else {
         return Vec::new();
     };
-    let mut items: Vec<(String, Option<(u64, SystemTime)>)> = listing
+    let mut items: Listed = listing
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
@@ -1952,6 +1971,25 @@ mod tests {
             "the next request is served: {answer}"
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn only_a_new_highest_proposal_number_signals_creation() {
+        let mut seen = None;
+        let mut poll = |names: &[&str]| {
+            let files: Listed = names.iter().map(|&name| (name.to_owned(), None)).collect();
+            observe_proposals(&files, &mut seen)
+        };
+        assert!(!poll(&[]));
+        assert!(!poll(&[".lock", "3.part", ".json", "other.json"]));
+        assert!(!poll(&["+3.json", "18446744073709551616.json"]));
+        assert!(poll(&["1.json"]));
+        assert!(!poll(&["1.json"]));
+        assert!(poll(&["1.json", "2.json"]));
+        assert!(!poll(&["2.json"]));
+        assert!(!poll(&[]));
+        assert!(!poll(&["2.json"]));
+        assert!(poll(&["10.json", "2.json"]));
     }
 
     /// A request for the event stream, with `headers`.
