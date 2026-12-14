@@ -755,11 +755,13 @@ fn ending_a_guide_drops_it_from_guides_and_refuses_later_change_sets() {
 #[test]
 fn a_guide_step_checks_sibling_sheets_output_preparation_as_a_dry_run_does() {
     let set = demo_set("sibling-dwg");
-    // Block sibling sheet DEMO-001's DWG path with a directory so writing it
-    // fails, as an open DWG would on a shared template edit.
+    // DEMO-001's DWG cannot be written, as if open in AutoCAD during a
+    // shared template edit.
     let sibling = set.join("dwg").join("DEMO-001.dwg");
-    fs::remove_file(&sibling).unwrap();
-    fs::create_dir(&sibling).unwrap();
+    let permissions = fs::metadata(&sibling).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&sibling, readonly).unwrap();
 
     let template_move = json!({
         "title": "Move the shared border",
@@ -771,7 +773,10 @@ fn a_guide_step_checks_sibling_sheets_output_preparation_as_a_dry_run_does() {
             "completes": {"op": "move", "target": {"id": "DEMO-002/border"}, "by": [0.1, 0, 0]}
         }]
     });
-    let err = give(&set, template_move).unwrap_err();
+    let reply = give(&set, template_move);
+    fs::set_permissions(&sibling, permissions).unwrap();
+
+    let err = reply.unwrap_err();
     assert_eq!(err.code, ErrorCode::WriteFailed, "{}", err.message);
     assert!(!set.join(GUIDES_FOLDER).exists(), "nothing was recorded");
 }
