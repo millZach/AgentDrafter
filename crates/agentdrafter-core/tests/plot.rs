@@ -296,6 +296,8 @@ fn a_plot_style_that_cannot_be_found_or_read_says_why() {
     fs::write(dir.join("broken.ctb"), "not a plot style").unwrap();
     let error = plot_with(&request("broken.ctb"), &settings).unwrap_err();
     assert_eq!(error.code, ErrorCode::ReadFailed);
+    assert_eq!(error.field.as_deref(), Some("plot_style"));
+    assert!(error.file.is_some());
     assert!(error.message.contains("not a CTB"), "{}", error.message);
     // Nothing was written.
     assert!(!dir.join("sheet.pdf").exists());

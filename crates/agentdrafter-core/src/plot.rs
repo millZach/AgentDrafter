@@ -591,6 +591,7 @@ pub(crate) fn plot_style(
             ErrorCode::ReadFailed,
             format!("could not read the plot style `{name}`: {e}"),
         )
+        .at_field("plot_style")
         .in_file(&path)
     })?;
     let style = PlotStyle::parse(&bytes, Some(expect_stb)).map_err(|why| {
@@ -598,6 +599,7 @@ pub(crate) fn plot_style(
             ErrorCode::ReadFailed,
             format!("could not read the plot style `{name}`: {why}"),
         )
+        .at_field("plot_style")
         .in_file(&path)
     })?;
     let used = PlotStyleUsed {
