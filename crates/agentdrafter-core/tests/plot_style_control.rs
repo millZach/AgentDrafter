@@ -7,15 +7,17 @@
 
 #[path = "support/ctb.rs"]
 mod ctb;
+#[path = "support/pdf.rs"]
+mod pdf;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use agentdrafter_core::{
     build_with, change_with, parse_sheet_description, plot_set_with, plot_with, query_with,
-    read_dwg, render_with, revise_with, undo, BuildRequest, ChangeRequest, ObjectPlotStyle,
-    ObjectTransparency, PlotArea, PlotRequest, PlotScale, PlotSetRequest, PlotStyleMode, Query,
-    QueryRequest, RenderRequest, ReviseRequest, Settings, UndoRequest,
+    read_dwg, render_with, revise_with, undo, BuildRequest, ChangeRequest, DrawnThrough,
+    ObjectPlotStyle, ObjectTransparency, PlotArea, PlotRequest, PlotScale, PlotSetRequest,
+    PlotStyleMode, Query, QueryRequest, RenderRequest, ReviseRequest, Settings, UndoRequest,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -273,6 +275,63 @@ objects:
             || pdf_text.contains("0.50196 0.50196 0.50196 rg"),
         "missing 50% black in PDF"
     );
+}
+
+#[test]
+fn ctb_and_stb_grayscale_match_in_pdf_and_png() {
+    let dir = scratch("grayscale");
+    let settings = no_sys_settings(Some(&dir));
+    let ctb_text =
+        ctb::made_up_ctb_text(&[(1, ctb::OBJECT_COLOR, 0), (3, ctb::OBJECT_COLOR, 0)], "")
+            .replace("color_policy=5", "color_policy=3")
+            .replacen("screen=100", "screen=50", 1);
+    let stb_text = ctb::made_up_stb_text(&[("Half", ctb::OBJECT_COLOR, 0, 50)], "")
+        .replace("color_policy=5", "color_policy=3");
+    fs::write(dir.join("grey.ctb"), ctb::ctb_file(&ctb_text)).unwrap();
+    fs::write(dir.join("grey.stb"), ctb::stb_file(&stb_text)).unwrap();
+
+    // Both tables screen indexed red at 50% and leave green at full strength.
+    // Only the STB converts and screens the true-colour orange line.
+    let yaml = "units: mm
+paper: [40, 40]
+objects:
+  - line: {from: [5, 30, 0], to: [35, 30, 0], color: 1, lineweight: 1, plot_style: Half}
+  - line: {from: [5, 20, 0], to: [35, 20, 0], color: 3, lineweight: 1}
+  - line: {from: [5, 10, 0], to: [35, 10, 0], color: [255, 128, 0], lineweight: 1, plot_style: Half}
+";
+    for (name, orange) in [("grey.ctb", [255, 128, 0]), ("grey.stb", [203; 3])] {
+        let expected = [[166; 3], [150; 3], orange];
+        let sheet = dir.join(format!("{name}.yaml"));
+        fs::write(&sheet, yaml).unwrap();
+
+        let mut plot = PlotRequest::new(&sheet);
+        plot.plot_style = Some(name.into());
+        let plotted = plot_with(&plot, &settings).unwrap();
+        assert!(plotted.plot_style.not_followed.is_empty());
+        let pdf = pdf::Pdf::read(fs::read(&plotted.pdf).unwrap());
+        let strokes: Vec<_> = pdf
+            .strokes()
+            .iter()
+            .map(|pen| pen.rgb.map(|c| (c * 255.0).round() as u8))
+            .collect();
+        assert_eq!(strokes, expected, "{name} PDF");
+
+        let mut render = RenderRequest::new(&sheet);
+        render.plot_style = Some(name.into());
+        render.width = Some(200);
+        let rendered = render_with(&render, &settings).unwrap();
+        assert_eq!(
+            rendered.drawn_through,
+            DrawnThrough::PlotStyle(plotted.plot_style)
+        );
+
+        // The PNG is opaque RGB. Sample the middle of each stroke, top to bottom.
+        let (w, h, rgb) = decode_png_rgba(Path::new(&rendered.png));
+        assert_eq!(rgb.len(), (w * h * 3) as usize);
+        let pixels = rgb.as_chunks::<3>().0;
+        let centres = [h / 4, h / 2, 3 * h / 4].map(|y| pixels[(y * w + w / 2) as usize]);
+        assert_eq!(centres, expected, "{name} PNG");
+    }
 }
 
 #[test]
