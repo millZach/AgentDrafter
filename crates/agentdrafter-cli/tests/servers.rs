@@ -935,6 +935,35 @@ fn an_open_event_stream_reports_a_proposal_made_kept_and_discarded() {
     assert_eq!(again["error"]["code"], "proposal_ended");
 }
 
+#[test]
+fn an_open_event_stream_reports_a_proposal_made_and_discarded_between_polls() {
+    let dir = interface_folder("quick-proposal-events", "http");
+    let http = Http::start(&dir, &["--listen", "127.0.0.1:0"]);
+    let mut events = http.events("demo-set");
+    let within = Duration::from_secs(10);
+    let journal = events.next_journal(within);
+    assert_eq!(journal["result"]["entries"], json!([]), "{journal}");
+    let empty = events.next_proposals(within);
+    assert_eq!(empty["result"]["proposals"], json!([]), "{empty}");
+
+    let input = json!({"set": "demo-set", "change_set": change_set("circle.json")});
+    for number in 1..=2 {
+        let (status, proposed) = http.run("propose", &input);
+        assert_eq!(status, 200, "{proposed}");
+        assert_eq!(proposed["result"]["proposal"], number);
+        let (status, gone) = http.run("discard", &json!({"set": "demo-set", "proposal": number}));
+        assert_eq!(status, 200, "{gone}");
+
+        // If a poll caught the proposal still waiting, next_journal skips
+        // that event. Either way the stream must send the empty list again.
+        let journal = events.next_journal(within);
+        let entry = &journal["result"]["entries"][number - 1];
+        assert_eq!(entry["kind"], "discard", "{journal}");
+        assert_eq!(entry["proposal"], number, "{journal}");
+        assert_eq!(events.next_proposals(within), empty);
+    }
+}
+
 /// Starts `agentdrafter change demo-set move.json` in `dir`, waits for the
 /// core's test-only seam to stop its commit with the template and one DWG
 /// in place and the others not, and kills it there.
