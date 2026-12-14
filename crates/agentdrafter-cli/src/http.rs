@@ -43,7 +43,8 @@
 //! `Sec-Fetch-Site: same-origin`, a header no script can set.
 //!
 //! It is an open port to guard (ADR-0007). It listens on the local machine
-//! unless `--listen` names another address. Zach decided on 2026-11-11 that
+//! unless `--listen` names another address and `--allow-insecure-http`
+//! permits plain HTTP beyond loopback. Zach decided on 2026-11-11 that
 //! a token is needed only when it listens beyond the local machine: then a
 //! new token is made each time it starts and printed in the line it starts
 //! with, every request carries it as `Authorization: Bearer <token>`, it is
@@ -93,13 +94,16 @@ use crate::{page, send, Args};
 /// The port `serve` listens on when `--listen` names none.
 pub const DEFAULT_PORT: u16 = 7316;
 
-pub const SERVE_USAGE: &str = "agentdrafter serve [--listen <address:port>]";
+pub const SERVE_USAGE: &str =
+    "agentdrafter serve [--listen <address:port>] [--allow-insecure-http]";
 
 /// What `serve` does, for the command line's help.
 pub fn serve_does() -> String {
     format!(
         "Serves every command as a local HTTP API, on 127.0.0.1:{DEFAULT_PORT} unless --listen \
-         names another address and port. GET /commands lists the commands, each with what it does \
+         names another address and port. It refuses to listen beyond loopback without \
+         --allow-insecure-http. For remote access, keep the loopback address and use a TLS \
+         tunnel such as Tailscale Serve. GET /commands lists the commands, each with what it does \
          and its input's JSON Schema; POST /commands/<name> runs one, its body the command's \
          input as JSON (Content-Type: application/json), and replies with the JSON the command \
          line prints. Paths are taken from the folder the server started in. GET / is the \
@@ -483,7 +487,12 @@ fn print((line, code): (String, ExitCode)) -> ExitCode {
 /// Reads `serve`'s arguments and listens where they say, with the guard
 /// that address needs.
 fn listen(args: Args) -> Result<(TcpListener, Guard), Error> {
-    let address = listen_address(args)?;
+    const INSECURE_HTTP: &str = "serve speaks plain HTTP, so listening beyond loopback would \
+        expose its bearer token in clear text. Bind to loopback behind a TLS tunnel such as \
+        `tailscale serve` or a TLS reverse proxy, or pass --allow-insecure-http only on a \
+        trusted, encrypted network.";
+
+    let (address, allow_insecure_http) = parse_serve_args(args)?;
     let addresses: Vec<SocketAddr> = address
         .to_socket_addrs()
         .map_err(|e| {
@@ -493,6 +502,9 @@ fn listen(args: Args) -> Result<(TcpListener, Guard), Error> {
             ))
         })?
         .collect();
+    if !allow_insecure_http && addresses.iter().any(|addr| !is_local(addr.ip())) {
+        return Err(Error::usage(INSECURE_HTTP));
+    }
     let listener = TcpListener::bind(&addresses[..]).map_err(|e| {
         Error::new(
             ErrorCode::ListenFailed,
@@ -503,13 +515,16 @@ fn listen(args: Args) -> Result<(TcpListener, Guard), Error> {
         .local_addr()
         .map_err(|e| Error::new(ErrorCode::ListenFailed, format!("could not listen: {e}")))?
         .ip();
+    if !allow_insecure_http && !is_local(ip) {
+        return Err(Error::usage(INSECURE_HTTP));
+    }
     Ok((listener, Guard::for_address(ip)?))
 }
 
-/// Where `serve` listens: the address and port `--listen` names, or the
-/// local machine's at [`DEFAULT_PORT`].
-fn listen_address(mut args: Args) -> Result<String, Error> {
+/// Where `serve` listens and whether plain HTTP is allowed beyond loopback.
+fn parse_serve_args(mut args: Args) -> Result<(String, bool), Error> {
     let mut address = None;
+    let mut allow_insecure_http = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--listen") => {
@@ -526,15 +541,22 @@ fn listen_address(mut args: Args) -> Result<String, Error> {
                     return Err(Error::usage("--listen is given twice"));
                 }
             }
+            Some("--allow-insecure-http") => {
+                if allow_insecure_http {
+                    return Err(Error::usage("--allow-insecure-http is given twice"));
+                }
+                allow_insecure_http = true;
+            }
             _ => {
                 return Err(Error::usage(format!(
-                    "serve takes only --listen, not `{}`; usage: {SERVE_USAGE}",
+                    "unknown option `{}`; usage: {SERVE_USAGE}",
                     arg.to_string_lossy()
                 )))
             }
         }
     }
-    Ok(address.unwrap_or_else(|| format!("127.0.0.1:{DEFAULT_PORT}")))
+    let address = address.unwrap_or_else(|| format!("127.0.0.1:{DEFAULT_PORT}"));
+    Ok((address, allow_insecure_http))
 }
 
 /// What a server lets in.
@@ -1531,20 +1553,25 @@ mod tests {
 
     #[test]
     fn serve_listens_on_the_local_machine_at_the_default_port_unless_told_otherwise() {
-        let address = listen_address(Vec::new().into_iter()).unwrap();
+        let (address, allow_insecure_http) = parse_serve_args(Vec::new().into_iter()).unwrap();
+        assert!(!allow_insecure_http);
         assert_eq!(address, format!("127.0.0.1:{DEFAULT_PORT}"));
         let ip: SocketAddr = address.parse().unwrap();
         assert_eq!(Guard::for_address(ip.ip()).unwrap(), Guard::Local);
 
-        let told = listen_address(vec!["--listen".into(), "0.0.0.0:8080".into()].into_iter());
-        assert_eq!(told.unwrap(), "0.0.0.0:8080");
+        let args = ["--allow-insecure-http", "--listen", "0.0.0.0:8080"];
+        let args: Vec<_> = args.into_iter().map(Into::into).collect();
+        let (address, allow_insecure_http) = parse_serve_args(args.into_iter()).unwrap();
+        assert_eq!(address, "0.0.0.0:8080");
+        assert!(allow_insecure_http);
         for wrong in [
             &["--listen"][..],
             &["--listen", "a:1", "--listen", "b:2"],
+            &["--allow-insecure-http", "--allow-insecure-http"],
             &["--port", "1"],
         ] {
             let args: Vec<_> = wrong.iter().map(Into::into).collect();
-            let error = listen_address(args.into_iter()).unwrap_err();
+            let error = parse_serve_args(args.into_iter()).unwrap_err();
             assert_eq!(error.code, ErrorCode::Usage, "{wrong:?}");
         }
     }

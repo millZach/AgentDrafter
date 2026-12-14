@@ -100,7 +100,10 @@ class Library(unittest.TestCase):
         # Both servers are the command's: the help lists them.
         done = subprocess.run([COMMAND, "help"], capture_output=True, timeout=60)
         listed = json.loads(done.stdout)["result"]["commands"]
-        self.assertEqual(listed["serve"]["usage"], "agentdrafter serve [--listen <address:port>]")
+        self.assertEqual(
+            listed["serve"]["usage"],
+            "agentdrafter serve [--listen <address:port>] [--allow-insecure-http]",
+        )
         self.assertEqual(
             listed["mcp"]["usage"],
             "agentdrafter mcp [--assistant [--set <drawing-set-folder>] [--looking-at <reply.json>]]",

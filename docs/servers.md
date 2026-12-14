@@ -46,10 +46,10 @@ The core keeps one registry of commands, and every interface takes its commands 
 ## The HTTP API
 
 ```
-agentdrafter serve [--listen <address:port>]
+agentdrafter serve [--listen <address:port>] [--allow-insecure-http]
 ```
 
-`agentdrafter serve` listens on `127.0.0.1:7316`, the local machine only, unless `--listen` names another address and port, such as `0.0.0.0:7316` for every network or `127.0.0.1:0` for any free port. It prints one line of JSON when it starts, with the viewer's address under `viewer`, then serves until it is stopped:
+`agentdrafter serve` listens on `127.0.0.1:7316` by default. Use `--listen 127.0.0.1:0` for any free port. If any address that `--listen` resolves to is outside loopback, `serve` refuses to start (exit 2, `usage`) unless you pass `--allow-insecure-http` ([guarding the port](#guarding-the-port)). On startup it prints one line of JSON with the viewer's address under `viewer`, then serves until stopped.
 
 ```json
 {"ok":true,"result":{"address":"127.0.0.1:7316","listening":"http://127.0.0.1:7316","local_only":true,"token_required":false,"viewer":"http://127.0.0.1:7316/"}}
@@ -131,6 +131,12 @@ Each reads the agent's own JSON lines back into the conversation's parts. The ag
 **The command that runs AgentDrafter**, which the agent starts its MCP server with, is the one `serve` runs as: the `agentdrafter` binary, or, for the Python package's command, its Python with `-m agentdrafter`.
 
 ### Guarding the port
+
+`serve` speaks plain HTTP. Beyond loopback, requests to the API and the assistant would carry the bearer token in clear text.
+
+**For remote access**, keep `serve` on `127.0.0.1:7316` and put a TLS tunnel such as `tailscale serve` or a TLS reverse proxy in front of it. Restrict access at the tunnel or proxy because the loopback server requires no token. Requests reaching `serve` still need a local `Host` and, when present, a local `Origin`.
+
+**For a direct bind beyond loopback**, pass `--allow-insecure-http` only on a trusted, encrypted network. For example, `agentdrafter serve --listen 0.0.0.0:7316 --allow-insecure-http` listens on all IPv4 interfaces. The flag leaves token checks in place and adds no encryption.
 
 The HTTP API is an open port to guard (ADR-0007). Zach decided on 2026-11-11 that **a token is needed only when the HTTP API listens beyond the local machine**:
 
