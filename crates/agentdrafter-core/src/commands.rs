@@ -655,7 +655,7 @@ fn render_does() -> String {
 }
 
 fn render_input() -> Value {
-    input(
+    let mut schema = input(
         json!({
             "source": text("The record to render: a sheet description, or a DWG when the file ends .dwg."),
             "output": text("Where to write the PNG. Without it, beside the source. A sheet drawn in several layouts writes one for each, its name followed by `-` and the layout's."),
@@ -672,7 +672,15 @@ fn render_input() -> Value {
             "no_system_fonts": no_system_fonts(),
         }),
         &["source"],
-    )
+    );
+    schema["not"] = json!({
+        "required": ["plot_style", "monochrome"],
+        "properties": {
+            "plot_style": { "type": "string" },
+            "monochrome": { "const": true },
+        },
+    });
+    schema
 }
 
 fn run_render(
