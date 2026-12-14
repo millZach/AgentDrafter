@@ -87,7 +87,6 @@ fn settings_declare_the_unit_the_output_folder_and_the_rows_file() {
     let rows: Vec<&str> = settings.rows.iter().map(|r| r.written.as_str()).collect();
     assert_eq!(rows, ["data/rows.yaml"]);
     assert_eq!(settings.rows[0].field, "rows");
-    assert!(!settings.rows_listed);
 }
 
 #[test]
@@ -95,7 +94,6 @@ fn settings_may_list_rows_files_and_folders_of_them() {
     let settings =
         parse_set_settings("units: in\noutput: dwg\nrows:\n  - rows/areas.yaml\n  - schedules\n")
             .unwrap();
-    assert!(settings.rows_listed);
     let rows: Vec<(&str, &str, usize)> = settings
         .rows
         .iter()

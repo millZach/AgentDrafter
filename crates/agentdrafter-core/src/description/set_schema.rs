@@ -113,8 +113,8 @@ fn rows_property() -> Value {
          the .yaml files in it, not those in its folders, in the byte order of their names; or \
          a list of such paths, such as [rows/loops.yaml, rows/panels.yaml]. The set builds the \
          rows of each file in turn, in the order given, and a sheet's name is given once across \
-         them all. No path is listed twice and no file is reached twice, and a folder, or a \
-         path in a list, is a plain folder or file in the set's folder, reached through no link. \
+         them all. No path is listed twice and no file is reached twice, and every rows file \
+         or folder is a plain file or folder in the set's folder, reached through no link. \
          Each file's schema is `agentdrafter schema rows`.";
     let path = relative_path_string_property(
         "The path of a rows file, or of a folder of them, relative to the set's folder, such \
