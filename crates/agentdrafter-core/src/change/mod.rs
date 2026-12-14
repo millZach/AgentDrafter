@@ -84,13 +84,13 @@ pub use guides::{
 };
 pub(crate) use guides::{LONGEST_LABEL, LONGEST_SAY, LONGEST_TITLE, MOST_STEPS};
 pub(crate) use history::FilesAsOf;
-pub(crate) use journal::now;
 pub use journal::{
     journal, CheckFailed, CommitState, Entry, EntryKind, FileIssued, FileState, HowChanged,
     JournalEntry, JournalReport, JournalRequest, ObjectChanged, OriginalRevisionMeta, Refusal,
     RollBack, SheetFailed, UndoState, JOURNAL_FILE, KEPT_UNDO_STATES, LOCK_FILE,
     UNDO_STATES_FOLDER,
 };
+pub(crate) use journal::{journal_without_recovery, now};
 pub use original_journal::{original_journal_file, ORIGINALS_JOURNAL_FOLDER};
 pub use proposals::{
     discard, keep_with, proposals, propose_with, DiscardReport, DiscardRequest, KeepReport,

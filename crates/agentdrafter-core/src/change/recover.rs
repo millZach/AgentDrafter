@@ -332,6 +332,8 @@ pub(crate) enum Unfinished {
     Proposals,
     /// Reading a built DWG's drawing set without modifying the set.
     BuiltDwg,
+    /// A read through the assistant's MCP server.
+    Assistant,
 }
 
 pub(crate) fn refuse_unfinished(folder: &Path, who: Unfinished) -> Result<(), Error> {
@@ -370,6 +372,13 @@ pub(crate) fn refuse_unfinished(folder: &Path, who: Unfinished) -> Result<(), Er
             "the drawing set `{}` this DWG was built from cannot be read: {what}. Reading a DWG \
               writes nothing to its set, so it does not roll that back; nothing was changed. Any \
               other command on the set, such as `journal`, rolls it back first; then ask again",
+            folder.display()
+        ),
+        Unfinished::Assistant => format!(
+            "the drawing set `{}` cannot be read by the assistant: {what}. The assistant writes \
+              nothing to the set, so it does not roll that back; nothing was changed. Run a \
+              command on the set outside the assistant (such as `journal`) to recover it first; \
+              then ask again",
             folder.display()
         ),
     };

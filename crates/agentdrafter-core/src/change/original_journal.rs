@@ -1166,12 +1166,17 @@ impl OriginalJournal {
 
 // ── journal <original.dwg> ────────────────────────────────────────────────
 
-pub(super) fn journal_original(request: &JournalRequest) -> Reply<JournalReport> {
+pub(super) fn journal_original(request: &JournalRequest, assistant: bool) -> Reply<JournalReport> {
     let oj = match OriginalJournal::open(&request.set) {
         Ok(oj) => oj,
         Err(error) => return Reply::from(Err(error)),
     };
-    let rolled_back = match oj.recover() {
+    let recovery = if assistant {
+        oj.refuse_unfinished().map(|()| None)
+    } else {
+        oj.recover()
+    };
+    let rolled_back = match recovery {
         Ok(rb) => rb,
         Err(error) => return Reply::from(Err(error)),
     };

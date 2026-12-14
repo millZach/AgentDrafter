@@ -393,10 +393,16 @@ impl Server {
         // reply serve gave this server, not what the viewer records since.
         let reply: Value = match (&self.looking_at, command.name()) {
             (Some(snapshot), "looking-at") => snapshot.clone(),
-            // A reply holds only strings, numbers, lists and string-keyed
-            // maps, which always serialize.
-            _ => serde_json::to_value(command.run(arguments, settings, Interface::Mcp))
-                .expect("a reply serializes to JSON"),
+            _ => {
+                let reply = if self.assistant {
+                    command.run_as_assistant(arguments, settings, Interface::Mcp)
+                } else {
+                    command.run(arguments, settings, Interface::Mcp)
+                };
+                // A reply holds only strings, numbers, lists and string-keyed
+                // maps, which always serialize.
+                serde_json::to_value(reply).expect("a reply serializes to JSON")
+            }
         };
         let ok = reply.get("ok").and_then(Value::as_bool) == Some(true);
         let text = reply.to_string();
@@ -933,6 +939,54 @@ mod tests {
         assert!(server.within_set(&benign).is_ok());
 
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn only_the_full_server_recovers_an_interrupted_commit_on_read() {
+        use std::fs;
+
+        let set =
+            std::env::temp_dir().join(format!("agentdrafter-mcp-recovery-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&set);
+        let journal = set.join(agentdrafter_core::JOURNAL_FILE);
+        fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        let settings = "units: in\noutput: dwg\nrows: rows.yaml\n";
+        fs::write(set.join("set.yaml"), settings).unwrap();
+        let pending =
+            r#"{"entry":1,"kind":"change_set","state":"pending","at":"2026-11-11T18:57:46Z"}"#;
+        fs::write(&journal, pending).unwrap();
+
+        let assistant = Server {
+            assistant: true,
+            set: Some(fs::canonicalize(&set).unwrap()),
+            ..Server::default()
+        };
+        let call = |server: &Server, name: &str, arguments: Value| {
+            let params = json!({"name": name, "arguments": arguments});
+            server.call(&params, true, &Settings::default()).unwrap()
+        };
+        for (name, input) in [
+            (
+                "query",
+                json!({"source": set, "query": {"kind": "find", "name": "border"}}),
+            ),
+            ("check", json!({"source": set})),
+            ("journal", json!({"set": set})),
+        ] {
+            let result = call(&assistant, name, input);
+            assert_eq!(result["isError"], true, "{name}: {result}");
+            let reply = &result["structuredContent"];
+            assert_eq!(reply["error"]["code"], "rollback_failed", "{name}: {reply}");
+            assert!(reply.get("rolled_back").is_none(), "{name}: {reply}");
+            assert_eq!(fs::read_to_string(&journal).unwrap(), pending);
+            assert_eq!(fs::read_to_string(set.join("set.yaml")).unwrap(), settings);
+            assert!(!set.join(agentdrafter_core::LOCK_FILE).exists());
+        }
+
+        let result = call(&Server::default(), "journal", json!({"set": set}));
+        assert_eq!(result["isError"], false, "{result}");
+        assert_eq!(result["structuredContent"]["rolled_back"]["entry"], 1);
+        fs::remove_dir_all(&set).unwrap();
     }
 
     #[test]

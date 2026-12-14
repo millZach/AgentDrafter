@@ -444,10 +444,24 @@ pub struct JournalEntry {
 /// commit that never finished left pending is rolled back first, and the
 /// reply says so under `rolled_back`.
 pub fn journal(request: &JournalRequest) -> Reply<JournalReport> {
+    journal_inner(request, false)
+}
+
+/// The assistant reads the journal only if there is nothing to roll back.
+pub(crate) fn journal_without_recovery(request: &JournalRequest) -> Reply<JournalReport> {
+    journal_inner(request, true)
+}
+
+fn journal_inner(request: &JournalRequest, assistant: bool) -> Reply<JournalReport> {
     if crate::original::is_drawing_file(&request.set) {
-        return super::original_journal::journal_original(request);
+        return super::original_journal::journal_original(request, assistant);
     }
-    match super::recover(&request.set) {
+    let recovery = if assistant {
+        super::refuse_unfinished(&request.set, super::Unfinished::Assistant).map(|()| None)
+    } else {
+        super::recover(&request.set)
+    };
+    match recovery {
         Ok(rolled_back) => Reply::from(read_journal(&request.set)).after(rolled_back),
         Err(error) => Reply::from(Err(error)),
     }
