@@ -305,6 +305,21 @@ fn cli(args: &[&str], cwd: &Path) -> Value {
 }
 
 #[test]
+fn look_at_records_a_sheet_starting_with_a_dash() {
+    let dir = scratch("look-at-dash");
+    let set = dir.join("demo-set");
+    demo_set::copy_demo_set(&set);
+    let rows = set.join("rows.yaml");
+    let yaml = fs::read_to_string(&rows).unwrap();
+    fs::write(rows, yaml.replace("sheet: DEMO-001", "sheet: -Schematic")).unwrap();
+
+    let moved = cli(&["look-at", "demo-set", "--", "-Schematic"], &dir);
+    assert_eq!(moved["ok"], true, "{moved}");
+    let live = cli(&["looking-at", "demo-set"], &dir);
+    assert_eq!(live["result"]["sheet"], "-Schematic", "{live}");
+}
+
+#[test]
 fn with_no_agent_on_the_path_the_assistant_says_how_to_install_one() {
     let dir = scratch("no-agent");
     demo_set(&dir);
