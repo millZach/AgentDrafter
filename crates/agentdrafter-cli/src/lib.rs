@@ -1082,6 +1082,12 @@ fn parse_look_at(mut args: Args) -> Result<Value, Error> {
     let mut selected: Vec<String> = Vec::new();
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--") => {
+                for arg in args {
+                    given.push(text(arg, "every argument")?);
+                }
+                break;
+            }
             Some("--layout") => {
                 let named = args
                     .next()
@@ -1097,7 +1103,10 @@ fn parse_look_at(mut args: Args) -> Result<Value, Error> {
                 selected.push(text(id, "--selected")?);
             }
             Some(flag) if flag.starts_with('-') && flag.len() > 1 => {
-                return Err(usage(format!("look-at takes no option `{flag}`")))
+                return Err(usage(format!(
+                    "look-at takes no option `{flag}`. Place `--` before a folder or sheet name \
+                     that begins with `-`"
+                )))
             }
             _ => given.push(text(arg, "every argument")?),
         }
@@ -1812,6 +1821,65 @@ fn send<T: Serialize>(reply: Reply<T>) -> (String, ExitCode) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn look_at(args: &[&str]) -> Result<Value, Error> {
+        let args: Vec<_> = args.iter().map(OsString::from).collect();
+        parse_look_at(args.into_iter())
+    }
+
+    #[test]
+    fn parse_look_at_accepts_a_sheet_starting_with_a_dash() {
+        let input = look_at(&["demo-set", "--", "-Schematic"]).unwrap();
+        assert_eq!(
+            input,
+            json!({"set": "demo-set", "sheet": "-Schematic", "selected": []})
+        );
+    }
+
+    #[test]
+    fn parse_look_at_accepts_a_folder_and_sheet_starting_with_dashes() {
+        let input = look_at(&["--", "-my-set", "-Schematic"]).unwrap();
+        assert_eq!(
+            input,
+            json!({"set": "-my-set", "sheet": "-Schematic", "selected": []})
+        );
+    }
+
+    #[test]
+    fn parse_look_at_keeps_options_before_the_separator() {
+        let input = look_at(&[
+            "--layout",
+            "Layout1",
+            "--selected",
+            "-Schematic/obj",
+            "--",
+            "demo-set",
+            "-Schematic",
+        ])
+        .unwrap();
+        assert_eq!(
+            input,
+            json!({
+                "set": "demo-set", "sheet": "-Schematic",
+                "layout": "Layout1", "selected": ["-Schematic/obj"]
+            })
+        );
+    }
+
+    #[test]
+    fn parse_look_at_refuses_unknown_options_before_the_separator() {
+        let error = look_at(&["demo-set", "--bogus"]).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Usage);
+        assert!(error.message.contains("`--bogus`"));
+        assert!(error.message.contains("`--` before a folder or sheet name"));
+    }
+
+    #[test]
+    fn parse_look_at_counts_options_after_the_separator_as_positional() {
+        let error = look_at(&["demo-set", "--", "-Schematic", "--layout"]).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Usage);
+        assert!(error.message.contains("found 3 arguments"));
+    }
 
     #[test]
     fn every_command_of_the_registry_has_a_command_line_form() {
