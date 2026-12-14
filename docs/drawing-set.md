@@ -139,7 +139,7 @@ rows:
 ```
 
 - **`rows` takes one path or a list.** One path, as before, is a rows file or a folder of them; a list holds one or more such paths, and an empty list is refused. Each rows file is written as one always has been, with [its schema](#the-rows), `agentdrafter schema rows`.
-- **A folder gives its `.yaml` files**, not those of the folders in it and no other kind of file, in the byte order of their names, so that Windows, Linux and macOS list them alike: `Z.yaml` before `a-2.yaml` before `a_1.yaml`. `rows: rows` builds the two-kinds set as its list does. A folder that holds no `.yaml` file is refused.
+- **A folder gives its `.yaml` and `.yml` files in any letter case.** The set skips other file types and subfolders. A name must precede the extension, so a file named just `.yaml` or `.yml` is skipped. The set reads files in the byte order of their names on Windows, Linux and macOS, with `Z.yaml` before `a-2.YML` before `a.yml` before `a_1.YAML`. `rows: rows` builds the two-kinds set as its list does. A folder that holds no such `.yaml` or `.yml` file is refused.
 - **The set's rows are each file's rows in turn**, in the order the settings give them, and that is the order the set builds, plots, checks and shows its sheets in.
 - **A sheet's name is given once in the set**, across its rows files as in one. A name given in two files is the `duplicate_name` error, placed at the second and naming the first: its file, its line and its row.
 - **No file is reached twice**, by two paths or by a path and a folder that holds it: that is the `duplicate_name` error at the second path.
