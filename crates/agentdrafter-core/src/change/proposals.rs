@@ -523,6 +523,15 @@ pub fn proposals(request: &ProposalsRequest) -> Result<ProposalsReport, Error> {
 /// `change` records one, and the proposal goes on waiting. A proposal that
 /// has ended is refused (`proposal_ended`), and nothing is recorded.
 pub fn keep_with(request: &KeepRequest, settings: &Settings, via: Interface) -> Reply<KeepReport> {
+    keep_inner(request, settings, via, || {})
+}
+
+fn keep_inner(
+    request: &KeepRequest,
+    settings: &Settings,
+    via: Interface,
+    mut after_waiting: impl FnMut(),
+) -> Reply<KeepReport> {
     let kept_by = match who(request.by.as_deref(), via).and_then(|by| {
         numbered(request.proposal)?;
         Ok(by)
@@ -535,6 +544,7 @@ pub fn keep_with(request: &KeepRequest, settings: &Settings, via: Interface) -> 
         Ok(p) => p,
         Err(error) => return Reply::from(Err(error)),
     };
+    after_waiting();
     let keeping = Keeping {
         proposal: proposal.proposal,
         proposed_by: proposal.by.clone(),
@@ -739,6 +749,10 @@ mod tests {
         }
     }
 
+    fn delete_border() -> Value {
+        json!({"operations": [{"op": "delete", "target": {"id": "DEMO-001/border"}}]})
+    }
+
     fn commit(set: &Path, change_set: Value) {
         let reply = change_with(
             &ChangeRequest {
@@ -778,10 +792,7 @@ mod tests {
         let error = propose_inner(&request, &Settings::default(), Interface::Cli, |attempt| {
             attempts += 1;
             if attempt == 0 {
-                commit(
-                    &request.set,
-                    json!({"operations": [{"op": "delete", "target": {"id": "DEMO-001/border"}}]}),
-                );
+                commit(&request.set, delete_border());
             }
         })
         .unwrap_err();
@@ -823,6 +834,82 @@ mod tests {
 
         assert_eq!(error.code, ErrorCode::RollbackFailed);
         assert!(!request.set.join(PROPOSALS_FOLDER).exists());
+    }
+
+    fn propose_for_keep(request: ProposeRequest) -> KeepRequest {
+        let report = propose_with(&request, &Settings::default(), Interface::Cli).unwrap();
+        KeepRequest {
+            set: request.set,
+            proposal: report.proposal,
+            by: None,
+        }
+    }
+
+    fn discard_proposal(request: &KeepRequest) {
+        discard(
+            &DiscardRequest {
+                set: request.set.clone(),
+                proposal: request.proposal,
+                by: None,
+            },
+            Interface::Cli,
+        )
+        .unwrap();
+    }
+
+    fn assert_ended(reply: Reply<KeepReport>) {
+        assert!(!reply.ok);
+        assert!(reply.result.is_none(), "{:?}", reply.error);
+        assert_eq!(reply.error.unwrap().code, ErrorCode::ProposalEnded);
+    }
+
+    #[test]
+    fn a_keep_records_no_sheet_failure_after_a_discard() {
+        let request = propose_for_keep(move_border("discard-before-sheet-failure"));
+        let reply = keep_inner(&request, &Settings::default(), Interface::Cli, || {
+            commit(&request.set, delete_border());
+            discard_proposal(&request);
+        });
+
+        assert_ended(reply);
+        let entries = journal::read_entries(&request.set).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].kind, EntryKind::Discard);
+        assert_eq!(entries[1].proposal, Some(1));
+    }
+
+    #[test]
+    fn a_keep_records_no_sheet_failure_after_another_keep() {
+        let request = propose_for_keep(ProposeRequest {
+            change_set: delete_border(),
+            ..move_border("keep-before-sheet-failure")
+        });
+        let settings = Settings::default();
+        let reply = keep_inner(&request, &settings, Interface::Cli, || {
+            let winner = keep_with(&request, &settings, Interface::Cli);
+            assert!(winner.ok, "{:?}", winner.error);
+        });
+
+        assert_ended(reply);
+        let entries = journal::read_entries(&request.set).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, EntryKind::ChangeSet);
+        assert_eq!(entries[0].proposal, Some(1));
+    }
+
+    #[test]
+    fn a_keep_records_no_whole_set_failure_after_a_discard() {
+        let request = propose_for_keep(move_border("discard-before-set-failure"));
+        let reply = keep_inner(&request, &Settings::default(), Interface::Cli, || {
+            discard_proposal(&request);
+            fs::write(request.set.join("rows.yaml"), "rows: [").unwrap();
+        });
+
+        assert_ended(reply);
+        let entries = journal::read_entries(&request.set).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, EntryKind::Discard);
+        assert_eq!(entries[0].proposal, Some(1));
     }
 
     #[test]
