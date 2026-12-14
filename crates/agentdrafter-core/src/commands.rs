@@ -1878,6 +1878,7 @@ fn proposal_number(does: &str) -> Value {
         "description": format!("The proposal to {does}, by its number, such as 2."),
         "type": "integer",
         "minimum": 1,
+        "maximum": u64::MAX,
     })
 }
 
