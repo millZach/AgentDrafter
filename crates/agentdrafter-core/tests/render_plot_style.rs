@@ -394,7 +394,11 @@ fn a_plot_style_a_plot_cannot_find_or_read_is_refused_in_the_same_words() {
         assert_eq!(rendered.code, code, "{name}: {rendered:?}");
         assert_eq!(plotted.code, rendered.code, "{name}: {plotted:?}");
         assert_eq!(rendered.message, plotted.message, "{name}");
+        assert_eq!(rendered.field.as_deref(), Some("plot_style"), "{name}");
         assert_eq!(rendered.field, plotted.field, "{name}");
+        if name == "broken.ctb" {
+            assert!(rendered.file.is_some());
+        }
         assert_eq!(rendered.file, plotted.file, "{name}");
     }
     assert!(!dir.join("sheet.png").exists(), "nothing was written");
