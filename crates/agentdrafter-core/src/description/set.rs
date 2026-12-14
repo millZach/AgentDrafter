@@ -248,7 +248,7 @@ pub(super) fn parse_set_settings(text: &str) -> Result<SetSettings, Error> {
             names: "a folder",
         },
     )?;
-    let given = fields.require("rows")?;
+    let given = fields.require_text("rows")?;
     let rows_listed = matches!(given.kind, Kind::Sequence(_));
     let rows = if rows_listed {
         let items = sequence(given, "rows", "a list of rows files and folders of them")?;
@@ -264,24 +264,17 @@ pub(super) fn parse_set_settings(text: &str) -> Result<SetSettings, Error> {
             .iter()
             .enumerate()
             .map(|(i, item)| {
-                let field = index_path("rows", i);
-                let shape = "the path of a rows file or of a folder of them, such as \
-                             `rows/loops.yaml` or `rows`";
-                // A bare null names no file, so it is no path in a list.
-                if item.is_bare_null() {
-                    return Err(wrong_type(item, &field, shape));
-                }
-                let written = relative_path(
+                rows_named(
                     item,
-                    &field,
+                    index_path("rows", i),
                     &RelativePath {
-                        shape,
+                        shape: "the path of a rows file or of a folder of them, such as \
+                                `rows/loops.yaml` or `rows`",
                         whose: "a rows file's or folder's path",
                         from: "the drawing set's folder",
                         names: "a file or a folder",
                     },
-                )?;
-                Ok(rows_named(written, field, item.at))
+                )
             })
             .collect::<Result<Vec<_>, Error>>()?;
         for (i, later) in named.iter().enumerate() {
@@ -300,17 +293,16 @@ pub(super) fn parse_set_settings(text: &str) -> Result<SetSettings, Error> {
         }
         named
     } else {
-        let written = relative_path(
-            fields.require_text("rows")?,
-            "rows",
+        vec![rows_named(
+            given,
+            "rows".to_owned(),
             &RelativePath {
                 shape: "the path of the file the set's rows are in, such as `rows.yaml`",
                 whose: "the rows file's path",
                 from: "the drawing set's folder",
                 names: "a file",
             },
-        )?;
-        vec![rows_named(written, "rows".to_owned(), given.at)]
+        )?]
     };
     let clean = match fields.get("clean") {
         Some(node) => super::boolean(node, "clean")?,
@@ -401,13 +393,25 @@ fn set_id(node: &Node, path: &str) -> Result<String, Error> {
     Ok(text.to_owned())
 }
 
-fn rows_named(written: &str, field: String, at: Pos) -> RowsNamed {
-    RowsNamed {
+fn rows_named(node: &Node, field: String, what: &RelativePath) -> Result<RowsNamed, Error> {
+    if node.is_bare_null() {
+        return Err(wrong_type(node, &field, what.shape));
+    }
+    // The schema's `uniqueItems` must compare paths as text, as we do.
+    if node.is_bare_number_or_bool() {
+        return Err(wrong_type(
+            node,
+            &field,
+            "a rows path, quoted if it looks like a number or a boolean",
+        ));
+    }
+    let written = relative_path(node, &field, what)?;
+    Ok(RowsNamed {
         written: written.to_owned(),
         field,
-        line: at.line,
-        column: at.column,
-    }
+        line: node.at.line,
+        column: node.at.column,
+    })
 }
 
 /// The extension of the rows files a folder `rows` names gives.

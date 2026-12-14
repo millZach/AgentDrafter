@@ -10,6 +10,9 @@
 //! so that an operation can rewrite one object of a record and leave every
 //! other byte of the file as it was (`edit.rs`).
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use saphyr_parser::{Event, Parser, ScalarStyle, Span};
 
 use crate::error::{Error, ErrorCode};
@@ -127,6 +130,27 @@ impl Node {
             (Kind::Scalar(_), None) => self.made_null,
             _ => false,
         }
+    }
+
+    /// Whether the YAML 1.2 Core Schema resolves this plain scalar as a
+    /// number or boolean. The decimal pattern also covers integers.
+    pub(super) fn is_bare_number_or_bool(&self) -> bool {
+        static NUMBER_OR_BOOL: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r"(?x)^(
+                    true|True|TRUE|false|False|FALSE
+                  | 0o[0-7]+ | 0x[0-9a-fA-F]+
+                  | [-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?
+                  | [-+]?\.(inf|Inf|INF) | \.(nan|NaN|NAN)
+                )$",
+            )
+            .expect("valid YAML number or boolean pattern")
+        });
+        matches!(
+            (&self.kind, self.source),
+            (Kind::Scalar(text), Some(source))
+                if source.style == Style::Plain && NUMBER_OR_BOOL.is_match(text)
+        )
     }
 
     /// Whether `self` and `other` hold the same scalars, lists and
@@ -451,5 +475,37 @@ fn refuse_directives(text: &str) -> Result<(), Error> {
         )
         .at_position(index + 1, 1)),
         None => Ok(()),
+    }
+}
+
+#[test]
+fn only_plain_yaml_numbers_and_booleans_are_bare() {
+    let is_bare = |text| read(text).unwrap().unwrap().is_bare_number_or_bool();
+    for text in [
+        "1", "-2", "+3", "1.0", ".5", "1.", "1e3", "-.5E+2", "0o7", "0x1f", ".inf", "-.Inf",
+        "+.INF", ".NaN", "true", "True", "TRUE", "false", "False", "FALSE",
+    ] {
+        assert!(is_bare(text), "{text}");
+    }
+    for text in [
+        r#""1""#,
+        "'true'",
+        r#""1.0""#,
+        r#""null""#,
+        "null",
+        "1.yaml",
+        "true.yaml",
+        "rows/1.yaml",
+        "01-loops.yaml",
+        "2026-01.yaml",
+        "rows",
+        "tRuE",
+        "yes",
+        "0o8",
+        "-0x1f",
+        "+.NaN",
+        "1e",
+    ] {
+        assert!(!is_bare(text), "{text}");
     }
 }

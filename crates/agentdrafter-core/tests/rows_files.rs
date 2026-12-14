@@ -96,6 +96,54 @@ fn in_set(set: &Path, path: &str) -> String {
 }
 
 #[test]
+fn the_set_schema_and_reader_agree_on_string_paths_in_rows() {
+    use agentdrafter_core::{journal, set_schema, JournalRequest};
+    use ErrorCode::{DuplicateName, MissingKey, WrongType};
+
+    let validator = jsonschema::validator_for(&set_schema()).unwrap();
+    // The journal calls read_set_settings without opening the rows files.
+    // Even on a case-insensitive file system, "true" and "TRUE" are distinct strings.
+    let request = JournalRequest {
+        set: two_kinds("rows-strings"),
+    };
+    for (yaml, rows, error) in [
+        ("rows.yaml", json!("rows.yaml"), None),
+        ("1.yaml", json!("1.yaml"), None),
+        ("true.yaml", json!("true.yaml"), None),
+        (r#""1""#, json!("1"), None),
+        (r#""true""#, json!("true"), None),
+        (r#"["1", "true"]"#, json!(["1", "true"]), None),
+        (r#"["1", "1.0"]"#, json!(["1", "1.0"]), None),
+        (r#"["true", "TRUE"]"#, json!(["true", "TRUE"]), None),
+        ("1", json!(1), Some(WrongType)),
+        ("1.0", json!(1.0), Some(WrongType)),
+        ("true", json!(true), Some(WrongType)),
+        ("FALSE", json!(false), Some(WrongType)),
+        ("null", json!(null), Some(MissingKey)),
+        ("[1]", json!([1]), Some(WrongType)),
+        ("[true]", json!([true]), Some(WrongType)),
+        (r#"[1, "1"]"#, json!([1, "1"]), Some(WrongType)),
+        (r#"[true, "true"]"#, json!([true, "true"]), Some(WrongType)),
+        ("[1, 1.0]", json!([1, 1.0]), Some(WrongType)),
+        ("[TRUE, true]", json!([true, true]), Some(WrongType)),
+        (r#"["1", "1"]"#, json!(["1", "1"]), Some(DuplicateName)),
+        (
+            "[rows.yaml, rows.yaml]",
+            json!(["rows.yaml", "rows.yaml"]),
+            Some(DuplicateName),
+        ),
+    ] {
+        let settings = json!({"units": "in", "output": "dwg", "rows": rows});
+        let accepted = error.is_none();
+        assert_eq!(validator.is_valid(&settings), accepted, "schema: {yaml}");
+        rows_are(&request.set, yaml);
+        let reply = journal(&request);
+        assert_eq!(reply.ok, accepted, "reader: {yaml}: {:?}", reply.error);
+        assert_eq!(reply.error.map(|e| e.code), error, "reader: {yaml}");
+    }
+}
+
+#[test]
 fn a_list_of_rows_files_builds_each_files_rows_in_turn() {
     let set = two_kinds("list");
     let report = built(&set);
