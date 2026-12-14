@@ -63,6 +63,9 @@ pub const ASSISTANT: &str = "Assistant";
 /// The most characters `by` may hold.
 const MOST_BY: usize = 80;
 
+/// One dry run and up to three more if the journal moves during validation.
+const MOST_PROPOSE_ATTEMPTS: usize = 4;
+
 /// A proposal, as its file holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,7 +73,7 @@ struct Proposal {
     proposal: u64,
     by: String,
     at: String,
-    /// The journal's newest entry when it was made, 0 for an empty journal.
+    /// The journal's newest entry it was checked against, 0 for an empty journal.
     base_entry: u64,
     change_set: Value,
     /// The sheets it reached when it was made, in the set's order.
@@ -297,21 +300,56 @@ pub fn propose_with(
     settings: &Settings,
     via: Interface,
 ) -> Result<ProposeReport, Error> {
+    propose_inner(request, settings, via, |_| {})
+}
+
+fn proposal_base(folder: &Path) -> Result<u64, Error> {
+    // A proposal writes nothing to the set, so it rolls nothing back.
+    refuse_unfinished(folder, Unfinished::Proposals)?;
+    let entries = journal::read_entries(folder)?;
+    // A commit may have started between the two reads. Its entry number
+    // will stay the same when it finishes.
+    if let Some(entry) = journal::pending(&entries) {
+        return Err(journal::left_pending(entry));
+    }
+    Ok(newest(&entries))
+}
+
+fn propose_inner(
+    request: &ProposeRequest,
+    settings: &Settings,
+    via: Interface,
+    mut after_validate: impl FnMut(usize),
+) -> Result<ProposeReport, Error> {
     let by = who(request.by.as_deref(), via)?;
     let folder = &request.set;
-    // It writes nothing to the set, so it rolls nothing back: a set whose
-    // journal holds an unfinished commit is refused, as a preview is.
-    refuse_unfinished(folder, Unfinished::Proposals)?;
-    // A change set sent for a guide's step names one the set holds, or
-    // `keep` would refuse it: so is the proposal.
-    super::guides::check_mark(folder, &request.change_set)?;
     let dry = ChangeRequest {
         set: folder.clone(),
         change_set: request.change_set.clone(),
         dry_run: true,
     };
-    // As `keep` would land it: on every sheet it reaches or on none.
-    let would = apply::apply(&dry, settings, &mut None, None, None, true, None)?;
+    let mut attempt = 0;
+    let (base_entry, would) = loop {
+        let before = proposal_base(folder)?;
+        super::guides::check_mark(folder, &request.change_set)?;
+        // As `keep` would land it: on every sheet it reaches or on none.
+        let would = apply::apply(&dry, settings, &mut None, None, None, true, None);
+        after_validate(attempt);
+
+        // Even an error can come from reading files across two entries.
+        let after = proposal_base(folder)?;
+        if after == before {
+            break (before, would?);
+        }
+        attempt += 1;
+        if attempt == MOST_PROPOSE_ATTEMPTS {
+            return Err(Error::new(
+                ErrorCode::WriteFailed,
+                "the drawing set kept changing while the proposal was checked. \
+                 Nothing was recorded. Try again",
+            ));
+        }
+    };
     // What its records would be is checked, not whether each output can be
     // written now: a DWG open in AutoCAD, and the sheets of its template it
     // holds back, which would take a template edit with it, do not stop it.
@@ -335,7 +373,6 @@ pub fn propose_with(
         ));
     }
     let sheets: Vec<String> = would.sheets.iter().map(|s| s.sheet.clone()).collect();
-    let base_entry = newest(&journal::read_entries(folder)?);
 
     let store = folder.join(PROPOSALS_FOLDER);
     let failed = |what: &str, path: &Path, e: std::io::Error| {
@@ -678,8 +715,115 @@ fn read(folder: &Path, number: u64) -> Result<Proposal, Error> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/demo_set.rs"]
+mod demo_set;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change::change_with;
+    use serde_json::json;
+
+    fn move_border(test: &str) -> ProposeRequest {
+        let set = std::env::temp_dir()
+            .join(format!("agentdrafter-propose-{}", std::process::id()))
+            .join(test);
+        let _ = fs::remove_dir_all(&set);
+        demo_set::copy_demo_set(&set);
+        ProposeRequest {
+            set,
+            change_set: json!({"operations": [
+                {"op": "move", "target": {"id": "DEMO-001/border"}, "by": [0.1, 0, 0]}
+            ]}),
+            by: None,
+        }
+    }
+
+    fn commit(set: &Path, change_set: Value) {
+        let reply = change_with(
+            &ChangeRequest {
+                set: set.to_owned(),
+                change_set,
+                dry_run: false,
+            },
+            &Settings::default(),
+        );
+        assert!(reply.ok, "{:#?}", reply.error);
+    }
+
+    #[test]
+    fn a_proposal_records_the_entry_it_retried_against() {
+        let request = move_border("retry");
+        let mut attempts = 0;
+        let report = propose_inner(&request, &Settings::default(), Interface::Cli, |attempt| {
+            attempts += 1;
+            if attempt == 0 {
+                commit(&request.set, request.change_set.clone());
+            }
+        })
+        .unwrap();
+
+        assert_eq!(attempts, 2);
+        assert_eq!(report.base_entry, 1);
+        let listed = proposals(&ProposalsRequest { set: request.set }).unwrap();
+        assert_eq!(listed.proposals.len(), 1);
+        assert_eq!(listed.proposals[0].base_entry, 1);
+        assert!(listed.proposals[0].changed_since.is_empty());
+    }
+
+    #[test]
+    fn a_proposal_is_refused_when_a_concurrent_change_deleted_its_target() {
+        let request = move_border("deleted");
+        let mut attempts = 0;
+        let error = propose_inner(&request, &Settings::default(), Interface::Cli, |attempt| {
+            attempts += 1;
+            if attempt == 0 {
+                commit(
+                    &request.set,
+                    json!({"operations": [{"op": "delete", "target": {"id": "DEMO-001/border"}}]}),
+                );
+            }
+        })
+        .unwrap_err();
+
+        assert_eq!(attempts, 2);
+        assert_eq!(error.code, ErrorCode::SheetsFailed);
+        assert!(error.message.contains("DEMO-001/border"), "{error:?}");
+        assert!(!request.set.join(PROPOSALS_FOLDER).exists());
+    }
+
+    #[test]
+    fn a_proposal_stops_retrying_when_the_set_keeps_changing() {
+        let request = move_border("busy");
+        let mut attempts = 0;
+        let error = propose_inner(&request, &Settings::default(), Interface::Cli, |_| {
+            attempts += 1;
+            commit(&request.set, request.change_set.clone());
+        })
+        .unwrap_err();
+
+        assert_eq!(attempts, MOST_PROPOSE_ATTEMPTS);
+        assert_eq!(error.code, ErrorCode::WriteFailed);
+        assert!(!request.set.join(PROPOSALS_FOLDER).exists());
+    }
+
+    #[test]
+    fn a_proposal_refuses_a_commit_left_pending_during_validation() {
+        let request = move_border("pending");
+        let error = propose_inner(&request, &Settings::default(), Interface::Cli, |attempt| {
+            assert_eq!(attempt, 0);
+            let path = request.set.join(journal::JOURNAL_FILE);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let pending = json!({
+                "entry": 1, "kind": "change_set", "state": "pending", "at": now()
+            });
+            fs::write(path, journal::line_of(None, &pending)).unwrap();
+        })
+        .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::RollbackFailed);
+        assert!(!request.set.join(PROPOSALS_FOLDER).exists());
+    }
 
     #[test]
     fn keep_and_discard_read_integral_floats_as_proposal_numbers() {
