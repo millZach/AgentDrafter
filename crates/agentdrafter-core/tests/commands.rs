@@ -9,6 +9,8 @@ use agentdrafter_core::{
 };
 use serde_json::{json, Value};
 
+#[path = "support/ctb.rs"]
+mod ctb;
 #[path = "support/demo_set.rs"]
 mod demo_set;
 #[path = "support/snapshot.rs"]
@@ -771,6 +773,50 @@ fn read_schema_and_command_agree_on_mirror_null_and_no_mirror_combination() {
         assert_eq!(reply["ok"], valid, "read command with {input}: {reply}");
         if !valid {
             assert_eq!(reply["error"]["code"], "usage", "{reply}");
+        }
+    }
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn render_schema_and_command_agree_on_plot_style_and_monochrome() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("commands-render-schema");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let yaml = dir.join("one.yaml");
+    std::fs::write(
+        &yaml,
+        "units: mm\nobjects:\n  - line: {from: [0, 0, 0], to: [10, 0, 0]}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("test.ctb"), ctb::made_up_ctb(&[])).unwrap();
+
+    let command = commands().iter().find(|c| c.name() == "render").unwrap();
+    let validator = jsonschema::validator_for(&command.input_schema()).unwrap();
+
+    for (mut input, valid) in [
+        (json!({}), true),
+        (json!({"plot_style": null, "monochrome": true}), true),
+        (json!({"plot_style": "test.ctb", "monochrome": false}), true),
+        (json!({"monochrome": true}), true),
+        (json!({"plot_style": "test.ctb"}), true),
+        (json!({"plot_style": "test.ctb", "monochrome": true}), false),
+        (json!({"plot_style": "", "monochrome": true}), false),
+    ] {
+        input["source"] = json!(yaml);
+        input["plot_styles"] = json!([dir]);
+        input["overwrite"] = json!(true);
+        assert_eq!(
+            validator.is_valid(&input),
+            valid,
+            "render schema with {input}"
+        );
+        let reply = run("render", input.clone());
+        assert_eq!(reply["ok"], valid, "render command with {input}: {reply}");
+        if !valid {
+            assert_eq!(reply["error"]["code"], "usage", "{reply}");
+            assert_eq!(reply["error"]["field"], "monochrome", "{reply}");
         }
     }
 
