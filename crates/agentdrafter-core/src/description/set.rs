@@ -410,8 +410,14 @@ fn rows_named(node: &Node, field: String, what: &RelativePath) -> Result<RowsNam
     })
 }
 
-/// The extension of the rows files a folder `rows` names gives.
-const ROWS_FILE_EXTENSION: &str = ".yaml";
+/// A rows file in a folder needs a name before its extension.
+fn is_rows_file_name(name: &str) -> bool {
+    let name = name.as_bytes();
+    [".yaml", ".yml"].into_iter().any(|ext| {
+        let ext = ext.as_bytes();
+        name.len() > ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
+    })
+}
 
 /// A rows file the settings of a drawing set reach.
 #[derive(Clone, Debug, PartialEq)]
@@ -450,8 +456,9 @@ pub(crate) fn read_rows_file_in(files: &dyn ReadFiles, found: RowsPath) -> Resul
 /// The rows files of the drawing set whose folder is `folder` and whose
 /// settings are `settings`, in the order the set builds them, without
 /// reading them: each path `rows` names in turn, a rows file itself or a
-/// folder's `.yaml` files, not those of the folders in it, in the byte
-/// order of their names, so that every system lists them alike.
+/// folder's `.yaml` and `.yml` files in any letter case. Only files directly
+/// in that folder count, in the byte order of their names, so that every
+/// system lists them alike.
 ///
 /// Refuses a folder that holds no rows file, a file reached twice and any
 /// path that leads outside the set's folder or through a link. The error
@@ -497,9 +504,8 @@ pub(crate) fn rows_paths(folder: &Path, settings: &SetSettings) -> Result<Vec<Ro
                 return Err(place(Error::new(
                     ErrorCode::BadValue,
                     format!(
-                        "the folder `{}` holds no rows file: a folder gives the set the \
-                         `{ROWS_FILE_EXTENSION}` files in it, not those in its folders, and it \
-                         has none",
+                        "the folder `{}` holds no rows file. Put a file directly in it with a \
+                         name before the `.yaml` or `.yml` extension, in any letter case",
                         named.written
                     ),
                 )));
@@ -585,10 +591,9 @@ fn plain_in_set(folder: &Path, written: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// The rows files of the folder at `path`, which the settings write as
-/// `written`: its files whose names end in `.yaml`, in the byte order of
-/// their names, each with its path in the set and joined onto the set's
-/// folder. A name that is not Unicode is no rows file's.
+/// Lists the `.yaml` and `.yml` files directly in `path` in any letter case,
+/// in the byte order of their names. Each has its path in the set under
+/// `written` and its path on disk. Skips names that are not Unicode.
 fn folder_members(path: &Path, written: &str) -> std::io::Result<Vec<(String, PathBuf)>> {
     let mut names: Vec<String> = Vec::new();
     for entry in fs::read_dir(path)? {
@@ -597,8 +602,7 @@ fn folder_members(path: &Path, written: &str) -> std::io::Result<Vec<(String, Pa
             continue;
         };
         let is_file = fs::metadata(entry.path()).is_ok_and(|m| m.is_file());
-        if is_file && name.len() > ROWS_FILE_EXTENSION.len() && name.ends_with(ROWS_FILE_EXTENSION)
-        {
+        if is_file && is_rows_file_name(&name) {
             names.push(name);
         }
     }

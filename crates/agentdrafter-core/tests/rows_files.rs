@@ -202,16 +202,22 @@ fn a_folder_gives_its_yaml_files_in_the_byte_order_of_their_names_and_no_other()
     let one = |sheet: &str| {
         format!("rows:\n  - {{sheet: {sheet}, template: templates/schedule.yaml, values: {{TITLE: T, DWG_NO: {sheet}, REV: '0', COVERS: C}}}}\n")
     };
-    // `Z` is before `a` and `-` before `_`, in bytes.
-    fs::write(rows.join("a_1.yaml"), one("THIRD")).unwrap();
-    fs::write(rows.join("a-2.yaml"), one("SECOND")).unwrap();
+    // In byte order, `Z` comes before `a`, and `-` before `.` before `_`.
+    fs::write(rows.join("a_1.YAML"), one("FOURTH")).unwrap();
+    fs::write(rows.join("a-2.YML"), one("SECOND")).unwrap();
     fs::write(rows.join("Z.yaml"), one("FIRST")).unwrap();
-    // Not rows files of the folder: another extension, and a folder's own.
-    fs::write(rows.join("notes.txt"), "not rows").unwrap();
-    fs::write(rows.join("a.yml"), "not rows").unwrap();
+    fs::write(rows.join("a.yml"), one("THIRD")).unwrap();
+    fs::write(rows.join("é.YmL"), one("SIXTH")).unwrap();
+    fs::write(rows.join("b.YaMl"), one("FIFTH")).unwrap();
+    for name in ["notes.txt", ".yaml", ".yml", "é.txt", "é.md"] {
+        fs::write(rows.join(name), "not rows").unwrap();
+    }
     fs::write(rows.join("inner/deeper.yaml"), one("DEEPER")).unwrap();
     rows_are(&set, "by-name");
-    assert_eq!(sheets(&built(&set)), ["FIRST", "SECOND", "THIRD"]);
+    assert_eq!(
+        sheets(&built(&set)),
+        ["FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH"]
+    );
 }
 
 #[test]
@@ -226,12 +232,15 @@ fn rows_that_name_no_file_or_a_file_twice_are_refused() {
     assert_eq!(e.file.as_deref(), Some(settings.as_str()));
 
     fs::create_dir_all(set.join("empty")).unwrap();
-    fs::write(set.join("empty/readme.txt"), "no rows here").unwrap();
+    for name in ["readme.txt", ".YAML", ".YML"] {
+        fs::write(set.join("empty").join(name), "no rows here").unwrap();
+    }
     rows_are(&set, "[rows/areas.yaml, empty]");
     let e = refused(&set);
     assert_eq!(e.code, ErrorCode::BadValue, "{e:?}");
     assert_eq!(e.field.as_deref(), Some("rows[1]"));
     assert!(e.message.contains("holds no rows file"), "{e:?}");
+    assert!(e.message.contains("`.yaml` or `.yml`"), "{e:?}");
     assert_eq!(e.file.as_deref(), Some(settings.as_str()));
 
     for (rows, says) in [

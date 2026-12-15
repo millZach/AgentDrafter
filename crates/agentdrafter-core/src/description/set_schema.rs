@@ -109,9 +109,10 @@ pub(crate) fn set_schema() -> Value {
 fn rows_property() -> Value {
     let description =
         "The files the set's rows are in, relative to the set's folder, with / between \
-         folders: one rows file, such as rows.yaml; a folder of them, such as rows, which gives \
-         the .yaml files in it, not those in its folders, in the byte order of their names; or \
-         a list of such paths, such as [rows/loops.yaml, rows/panels.yaml]. The set builds the \
+         folders. Give one rows file such as rows.yaml, a folder such as rows, or a list of \
+         paths such as [rows/loops.yaml, rows/panels.yaml]. A folder gives only its own .yaml \
+         and .yml files (in any letter case), in the byte order of their names. Files in \
+         subfolders are skipped. The set builds the \
          rows of each file in turn, in the order given, and a sheet's name is given once across \
          them all. No path is listed twice and no file is reached twice, and every rows file \
          or folder is a plain file or folder in the set's folder, reached through no link. \
