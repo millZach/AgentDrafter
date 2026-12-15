@@ -262,6 +262,17 @@ fn tolerance(size: f64) -> f64 {
 /// in space too unless `apparent`. Each point lies on the first object, and
 /// they are in the order they lie along it: by its parts, then along each.
 pub(crate) fn intersections(parts: &[Part], others: &[Part], apparent: bool) -> Vec<SnapPoint> {
+    intersections_drawn(parts, others, apparent, |_, _| true)
+}
+
+/// Number all crossings as `query snap` does, keeping a crossing if any
+/// pair of parts that meets there is drawn.
+pub(crate) fn intersections_drawn(
+    parts: &[Part],
+    others: &[Part],
+    apparent: bool,
+    is_drawn: impl Fn(&Part, &Part) -> bool,
+) -> Vec<SnapPoint> {
     let kind = if apparent {
         SnapKind::ApparentIntersection
     } else {
@@ -288,7 +299,7 @@ pub(crate) fn intersections(parts: &[Part], others: &[Part], apparent: bool) -> 
                     u_slack: slack(&other.curve),
                     at_end: end_at(&part.curve, t),
                     other_end: end_at(&other.curve, u),
-                    size,
+                    drawn: is_drawn(part, other),
                     point: found(kind, part, Some(other), p),
                 });
             }
@@ -311,21 +322,27 @@ pub(crate) fn intersections(parts: &[Part], others: &[Part], apparent: bool) -> 
                 length_of(sub(a, b))
             }
         };
-        let same_end = |a: Option<P3>, b: Option<P3>, size: f64| match (a, b) {
-            (Some(a), Some(b)) => apart(a, b) <= tolerance(size),
+        let same_end = |a: Option<End>, b: Option<End>| match (a, b) {
+            (Some(a), Some(b)) => apart(a.at, b.at) <= tolerance(a.size.max(b.size)),
             _ => false,
         };
-        let seen = kept.iter().any(|k| {
+        if let Some(existing) = kept.iter_mut().find(|k| {
             (k.part == c.part && (k.t - c.t).abs() <= c.t_slack)
                 || (k.other == c.other && (k.u - c.u).abs() <= c.u_slack)
-                || same_end(k.at_end, c.at_end, c.size)
-                || same_end(k.other_end, c.other_end, c.size)
-        });
-        if !seen {
+                || same_end(k.at_end, c.at_end)
+                || same_end(k.other_end, c.other_end)
+        }) {
+            existing.drawn |= c.drawn;
+        } else {
             kept.push(c);
         }
     }
-    numbered(kept.into_iter().map(|c| c.point).collect())
+    let (points, drawn): (Vec<_>, Vec<_>) = kept.into_iter().map(|c| (c.point, c.drawn)).unzip();
+    numbered(points)
+        .into_iter()
+        .zip(drawn)
+        .filter_map(|(point, drawn)| drawn.then_some(point))
+        .collect()
 }
 
 /// Where one object's geometry meets another's, and the part of each that
@@ -432,10 +449,10 @@ struct Crossed {
     t_slack: f64,
     u_slack: f64,
     /// The end of the first object's part it lies at, if it does.
-    at_end: Option<P3>,
+    at_end: Option<End>,
     /// The end of the other object's part it lies at, if it does.
-    other_end: Option<P3>,
-    size: f64,
+    other_end: Option<End>,
+    drawn: bool,
     point: SnapPoint,
 }
 
@@ -445,17 +462,28 @@ fn slack(c: &Curve) -> f64 {
     (b - a) * 1e-9
 }
 
+/// An endpoint and the size of the curve it belongs to.
+#[derive(Clone, Copy)]
+struct End {
+    at: P3,
+    size: f64,
+}
+
 /// The end of `c` that the parameter `t` is at, within a little.
-fn end_at(c: &Curve, t: f64) -> Option<P3> {
+fn end_at(c: &Curve, t: f64) -> Option<End> {
     let (a, b) = c.domain();
     let slack = slack(c);
-    if t - a <= slack {
-        Some(c.start())
+    let at = if t - a <= slack {
+        c.start()
     } else if b - t <= slack {
-        Some(c.end())
+        c.end()
     } else {
-        None
-    }
+        return None;
+    };
+    // Moving the drawing far from the origin must not merge distinct ends.
+    let (min, max) = c.extents();
+    let size = sub(max, min).into_iter().fold(1.0, f64::max);
+    Some(End { at, size })
 }
 
 fn found(kind: SnapKind, part: &Part, other: Option<&Part>, at: P3) -> SnapPoint {

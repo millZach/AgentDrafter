@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use agentdrafter_core::{
     display_list_with, nearest, outlines, query_with, Answer, DisplayListReport,
-    DisplayListRequest, ObjectRef, Query, QueryRequest, Settings, SnapKind, SnapRef,
+    DisplayListRequest, ObjectRef, Point3, Query, QueryRequest, Settings, SnapKind, SnapRef,
 };
 
 /// The places in its blocks a snap's `which` passes through:
@@ -547,4 +547,107 @@ objects:
         vec![(cross, Some(upright), points[0].which.clone(), points[0].at)],
         "the drawn diagonal's crossing at the origin, named as `query snap` names it"
     );
+}
+
+/// The first upright is hidden, the second drawn. Cross both halfway up
+/// or at their ends, with the insert first and then second on the sheet.
+fn check_block_crossings(dir: &Path, x: f64, y: f64, gap: f64, layer: &str) {
+    std::fs::write(
+        dir.join("blocks.yaml"),
+        format!(
+            "units: mm
+layers:
+  hidden: {{{layer}}}
+blocks:
+  PAIR:
+    objects:
+      - line: {{from: [0, -10, 0], to: [0, 10, 0], layer: hidden}}
+      - line: {{from: [{gap}, -10, 0], to: [{gap}, 10, 0]}}
+"
+        ),
+    )
+    .unwrap();
+    let source = dir.join("sheet.yaml");
+    let insert = format!("insert: {{id: pair, block: PAIR, position: [{x}, 0, 0]}}");
+    let line = format!(
+        "line: {{id: across, from: [{}, {y}, 0], to: [{}, {y}, 0]}}",
+        x - 10.0,
+        x + 10.0
+    );
+    for (first, second) in [(&insert, &line), (&line, &insert)] {
+        let sheet =
+            format!("units: mm\nblock_library: blocks.yaml\nobjects:\n  - {first}\n  - {second}\n");
+        std::fs::write(&source, &sheet).unwrap();
+        let report = with_snaps(&source, None);
+        let listed: Vec<_> = report
+            .snaps
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|s| s.snap == SnapKind::Intersection)
+            .map(|s| (s.object, s.with, s.which.as_deref(), s.at))
+            .collect();
+        let answer = query_with(
+            &QueryRequest {
+                source: source.clone(),
+                sheet: None,
+                query: Query::Snap(SnapRef {
+                    id: report.objects[0].id.clone(),
+                    snap: Some(SnapKind::Intersection),
+                    with: Some(ObjectRef {
+                        id: report.objects[1].id.clone(),
+                        name: None,
+                    }),
+                    ..SnapRef::default()
+                }),
+            },
+            &settings(),
+        )
+        .unwrap();
+        let Answer::Snap { points, .. } = &answer.answer else {
+            panic!("not a snap");
+        };
+        // The hidden crossing still counts for numbering unless both coincide.
+        let visible = usize::from(gap != 0.0);
+        assert_eq!(points.len(), visible + 1, "{sheet} {layer}: {points:?}");
+        let point = &points[visible];
+        assert_eq!(point.at, Point3::new(x + gap, y, 0.0), "{sheet}");
+        assert_eq!(point.which.as_deref(), (gap != 0.0).then_some("1"));
+        assert_eq!(
+            listed,
+            [(0, Some(1), point.which.as_deref(), point.at)],
+            "{sheet} {layer}, gap {gap}"
+        );
+    }
+}
+
+#[test]
+fn a_hidden_block_line_near_a_drawn_one_gives_no_crossing_far_from_the_origin() {
+    let dir = scratch("nearby-crossings");
+    for layer in ["frozen: true", "on: false"] {
+        for x in [1_000_000.0, 1_000_000_000.0] {
+            check_block_crossings(&dir, x, 0.0, 0.05, layer);
+        }
+    }
+}
+
+#[test]
+fn nearby_block_endpoints_stay_distinct_far_from_the_origin() {
+    let dir = scratch("nearby-ends");
+    for layer in ["frozen: true", "on: false"] {
+        for x in [1_000_000_000.0, 1_000_000.0] {
+            check_block_crossings(&dir, x, -10.0, 0.05, layer);
+        }
+    }
+}
+
+#[test]
+fn coincident_block_lines_keep_the_drawn_crossing_far_from_the_origin() {
+    let dir = scratch("coincident-crossings");
+    for layer in ["frozen: true", "on: false"] {
+        for x in [1_000_000.0, 1_000_000_000.0] {
+            check_block_crossings(&dir, x, 0.0, 0.0, layer);
+            check_block_crossings(&dir, x, -10.0, 0.0, layer);
+        }
+    }
 }
