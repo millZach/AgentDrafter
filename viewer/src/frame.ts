@@ -715,6 +715,28 @@ export function previewIsCurrent(p: {
   return p.previewing && p.reported && p.journalRead && !!p.reply?.preview && p.reply.generation === p.reportedAt && p.reportedAt === p.now;
 }
 
+/** Why the core could not draw an open proposal on this generation of the set. */
+export interface PreviewRefusal {
+  key: number;
+  generation: string;
+  message: string;
+}
+
+export function refusalFor(key: number, refusal: PreviewRefusal | null, now: string): string | null {
+  return refusal?.key === key && refusal.generation === now ? refusal.message : null;
+}
+
+/** Only a current reply can record a refusal or, on success, clear this preview's earlier one. */
+export function refusalAfterPreview(
+  had: PreviewRefusal | null,
+  reply: PreviewRefusal | Pick<PreviewRefusal, 'key' | 'generation'>,
+  now: string,
+): PreviewRefusal | null {
+  if (reply.generation !== now) return had;
+  if ('message' in reply) return reply;
+  return had?.key === reply.key ? null : had;
+}
+
 /**
  * Whether a reply from the journal stream counts as having read the journal
  * (#192): only a valid snapshot does. A failed response keeps an open preview

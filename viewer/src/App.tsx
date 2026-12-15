@@ -111,12 +111,15 @@ import {
   onPreviewDrawing,
   journalSnapshotValid,
   previewIsCurrent,
+  refusalAfterPreview,
+  refusalFor,
   previewRedrawnOn,
   reportGeneration,
   drawnFor,
   layoutOn,
   PANELS,
   previewVerdicts,
+  type PreviewRefusal,
   type PreviewReport,
   type TemplateEdit,
   type Committed,
@@ -968,8 +971,7 @@ function DrawingWorkspace({
   const [chipOpen, setChipOpen] = useState<number | null>(null);
   // While a keep or a discard is on its way.
   const [proposalBusy, setProposalBusy] = useState(false);
-  // Why the core refuses a proposal opened whole, by the preview's key.
-  const [previewRefusal, setPreviewRefusal] = useState<{ key: number; message: string } | null>(null);
+  const [previewRefusal, setPreviewRefusal] = useState<PreviewRefusal | null>(null);
   // Moves on to ask for a proposal's drawing again, as after a keep the set refused.
   const [ghostNonce, setGhostNonce] = useState(0);
   // The time, for how long ago each proposal was made.
@@ -1144,7 +1146,8 @@ function DrawingWorkspace({
               : (readReport?.sha256 ?? 'orig')
       }`
     : '';
-  const cacheKey = `${preview ? `pv${preview.key}` : (at ?? 'live')}|${sheetKey}|${layoutKey}|${withSnaps ? 'snaps' : ''}${dwgRevTag}`;
+  const drawingKey = `${sheetKey}|${layoutKey}|${withSnaps ? 'snaps' : ''}${dwgRevTag}`;
+  const cacheKey = `${preview ? `pv${preview.key}` : (at ?? 'live')}|${drawingKey}`;
   // A preview is the change set applied to the whole set: any change to
   // any sheet may change it.
   const version = preview ? (versions[ANY] ?? 0) : at === null ? (versions[sheetKey || ANY] ?? 0) : 0;
@@ -1165,6 +1168,7 @@ function DrawingWorkspace({
   // it is, even once the preview has ended, nothing is picked, snapped or
   // started on it, only on the set as it is once that is drawn.
   const onPreview = onPreviewDrawing(!!preview, reply, summary);
+  const activePreviewRefusal = preview ? refusalFor(preview.key, previewRefusal, generationOf(null, '')) : null;
   // Whether the preview's report is of the set as it is now: a change
   // landing, or an undo, makes it old until the preview is drawn again,
   // and Change all waits for that.
@@ -1183,13 +1187,26 @@ function DrawingWorkspace({
   useEffect(() => {
     if (isDwg && readPending) return;
     let current = true;
+    const generation = generationOf(at, generationKey);
+    const previewed = preview;
+    const show = (text: string) => {
+      if (previewed?.proposal) {
+        const now = generationOf(null, '');
+        setPreviewRefusal((had) => refusalAfterPreview(had, { key: previewed.key, generation }, now));
+        // Undo can beat the live sheet back. Identical preview text is
+        // already loaded, so the renderer won't call loaded again.
+        if (summaryText.current === text) setStatus({ kind: 'shown' });
+      }
+      setReply({ text, at, sheetKey, generation, snaps: withSnaps, preview: !!previewed, pvKey: previewed?.key ?? null });
+    };
     // With Object snap off, a drawing kept with its snaps does as well.
-    const kept = replies.current.get(cacheKey) ?? (withSnaps ? undefined : replies.current.get(`${cacheKey}snaps`));
+    const cached = (key: string) => replies.current.get(key) ?? (withSnaps ? undefined : replies.current.get(`${key}snaps`));
+    const kept = cached(cacheKey);
     if (kept) {
       // A sheet drawn before is shown again at once: whatever another sheet
       // was saying, loading or failing, is not this one's to say. The
       // request for that other sheet, if it is still out, is let go.
-      setReply({ text: kept, at, sheetKey, generation: generationOf(at, generationKey), snaps: withSnaps, preview: !!preview, pvKey: preview?.key ?? null });
+      show(kept);
       setStatus({ kind: 'shown' });
       return;
     }
@@ -1212,13 +1229,12 @@ function DrawingWorkspace({
     // And with each object's values, which quick properties edit, and
     // where each is written; a preview's are not edited.
     if (at === null && !preview) input.values = true;
-    // A preview: the sheet as the change set would leave it.
-    const previewed = preview;
-    if (previewed && at === null) (input as Record<string, unknown>).change_set = previewed.send.change_set;
-    // A proposal is shown as a keep would land it: on every sheet it reaches or on none.
-    if (previewed?.proposal && at === null) (input as Record<string, unknown>).all_or_none = true;
-    const generation = generationOf(at, generationKey);
-    run('display-list', input, token).then(
+    // Keep the plain sheet request for a proposal the core cannot draw.
+    // A proposal is shown as a keep would land it, on every sheet or none.
+    const request = previewed && at === null
+      ? { ...input, change_set: previewed.send.change_set, ...(previewed.proposal ? { all_or_none: true } : {}) }
+      : input;
+    run('display-list', request, token).then(
       (text) => {
         // Kept even when the reviewer has moved on, for when they come
         // back, unless the sheet has changed since it was asked for: then
@@ -1226,17 +1242,32 @@ function DrawingWorkspace({
         if (generationOf(at, generationKey) !== generation) return;
         replies.current.set(cacheKey, text);
         if (!current) return;
-        setReply({ text, at, sheetKey, generation, snaps: withSnaps, preview: !!previewed, pvKey: previewed?.key ?? null });
+        show(text);
       },
-      (e) => {
+      async (e) => {
         if (!current) return;
         if (previewed?.proposal) {
-          // A proposal the core now refuses whole, such as one naming an
-          // object since deleted, cannot be drawn: its band stays open and
-          // says why in the core's words, with Keep off and Discard there.
-          setPreviewRefusal({ key: previewed.key, message: why(e, token) });
-          // The sheet as it is stays shown: nothing is on its way.
-          setStatus({ kind: 'shown' });
+          if (generationOf(at, generationKey) !== generation) return;
+          const refusal = { key: previewed.key, generation, message: why(e, token) };
+          const now = generationOf(null, '');
+          setPreviewRefusal((had) => refusalAfterPreview(had, refusal, now));
+          setPreviewReport(null);
+          setPreviewGeneration('');
+
+          // Leave the band open, but replace the old preview with the live
+          // sheet. An undo can supersede both requests while this one waits.
+          const liveKey = `live|${drawingKey}`;
+          const liveGen = generationOf(null, sheetKey);
+          const stillCurrent = () => current && generationOf(at, generationKey) === generation && generationOf(null, sheetKey) === liveGen;
+          try {
+            const liveText = cached(liveKey) ?? await run('display-list', { ...input, values: true }, token);
+            if (!stillCurrent()) return;
+            replies.current.set(liveKey, liveText);
+            setReply({ text: liveText, at: null, sheetKey, generation: liveGen, snaps: withSnaps, preview: false, pvKey: null });
+            setStatus({ kind: 'shown' });
+          } catch (error) {
+            if (stillCurrent()) setStatus({ kind: 'failed', message: why(error, token) });
+          }
           return;
         }
         if (previewed) {
@@ -3842,7 +3873,7 @@ function DrawingWorkspace({
                           number: openProposalNow.proposal,
                           proposed: proposedWords(openProposalNow, clock(openProposalNow.at).replace(/:\d\d(?=\s|$)/, ''), now),
                           stale: staleWords(openProposalNow, journal),
-                          refused: previewRefusal?.key === preview.key ? previewRefusal.message : null,
+                          refused: activePreviewRefusal,
                           onDiscard: () => discardProposal(openProposalNow),
                         }
                       : undefined

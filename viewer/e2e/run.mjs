@@ -87,7 +87,8 @@
 //            leaving it waiting, discarded, and kept from a card and from
 //            the band, the journal reading J1; a keep refused through the
 //            HTTP API and the command line, which its card and its band
-//            then say (#215); Undo last of a kept one;
+//            then say (#215); Undo last of a kept one; a deletion and
+//            undo while the band stays open, then Keep (#213);
 //            and on a phone, chips that open into cards, and the peek.
 // - assistant: the assistant's panel (#156), on the fake agent, which a
 //            shim named claude and one named codex start, first on serve's
@@ -5392,9 +5393,10 @@ const checks = {
         await page.waitForSelector(`.va-journal [data-entry="${ring.result.journal_entry}"]`);
         await page.click(`.va-journal [data-entry="${ring.result.journal_entry}"] .je-head`);
         await page.waitForSelector('.va-vp.past', { timeout: 30000 });
+        const moveRing = { operations: [{ op: 'move', target: { name: 'spare-ring' }, by: [0.2, 0, 0] }] };
         const p4 = await http(server.base, 'propose', {
           set: 'demo-plant',
-          change_set: { operations: [{ op: 'move', target: { name: 'spare-ring' }, by: [0.2, 0, 0] }] },
+          change_set: moveRing,
           by: 'Assistant',
         });
         assert(p4.ok && p4.result.proposal === 4, `the fourth: ${JSON.stringify(p4.error)}`);
@@ -5407,7 +5409,8 @@ const checks = {
 
         // A proposal the core now refuses whole, the circle it names
         // deleted: its card and its band say why, Keep is off, Discard ends it.
-        const gone = sendChange(folder, { operations: [{ op: 'delete', target: { id: 'DP-LD-101/spare-ring' } }] });
+        const deleteRing = { operations: [{ op: 'delete', target: { id: 'DP-LD-101/spare-ring' } }] };
+        const gone = sendChange(folder, deleteRing);
         assert(gone.ok, `deleted: ${JSON.stringify(gone.error)}`);
         await says(page, 4, 'Refused now');
         said = await cardText(page, 4);
@@ -5428,8 +5431,59 @@ const checks = {
         const ended = await grows(folder, entries, 'Discard of a refused one');
         assert(ended.kind === 'discard' && ended.proposal === 4, `discarded: ${JSON.stringify(ended)}`);
         await page.waitForFunction(() => !document.querySelector('[data-preview]') && !document.querySelector('[data-pcard]'), null, { timeout: 30000 });
+
+        // #213: this time the circle goes while its move is already drawn.
+        assert(agentIn(folder, 'undo', 'demo-plant', String(gone.result.journal_entry)).ok, 'the ring is back');
+        assert(proposeIn(folder, moveRing).ok, 'its move is proposed again');
+        await page.click('[data-pcard="5"] [data-pc="show"]');
+        await pvKeep('Keep', false);
+        const ringId = 'DP-LD-101/spare-ring';
+        const proposedRing = await objectOf(page, ringId);
+        assert(proposedRing.place >= 0 && (await page.evaluate(() => !!window.agentdrafterViewer.summary.preview)), 'the move is drawn');
+        const deleted = sendChange(folder, deleteRing);
+        assert(deleted.ok, `deleted with the band open: ${JSON.stringify(deleted.error)}`);
+        await page.waitForSelector('[data-proposal="5"] [data-pv-refused]');
+        assert((await band(page)).includes('no object on any sheet of the set has the name spare-ring'), 'the band gives the core’s reason');
+        await pvKeep('Nothing can land', true);
+        assert(await page.locator('[data-pv="discard"]').isEnabled(), 'Discard stays available');
+        await page.waitForFunction((id) => {
+          const s = window.agentdrafterViewer.summary;
+          return s.sheet === 'DP-LD-101' && s.entry === null && !s.preview && !s.objects.some((o) => o.id === id);
+        }, ringId);
+        assert((await tabMarks(page))['DP-LD-101'] === '', 'the old verdict is gone');
+        assert((await page.locator('[data-pvhead], [data-pcard]').count()) === 0, 'no preview heading or proposal card over the live sheet');
+        await page.screenshot({ path: join(out, 'proposals-laptop-live.png') });
+        shots.push('proposals-laptop-live.png');
+
+        // Hold the new drawing to check the refusal is already gone and
+        // Keep still waits for this preview to load.
+        const held = Promise.withResolvers();
+        await page.route('**/commands/display-list', async (route) => {
+          await held.promise;
+          await route.continue();
+        }, { times: 1 });
+        assert(agentIn(folder, 'undo', 'demo-plant', String(deleted.result.journal_entry)).ok, 'the deletion is undone');
+        await page.waitForSelector('[data-pv-refused]', { state: 'detached' });
+        await pvKeep('Keep', true);
+        held.resolve();
+        await pvKeep('Keep', false);
+        await page.waitForSelector('[data-proposal="5"] [data-pv-summary]');
+        assert(await page.evaluate(() => !!window.agentdrafterViewer.summary.preview), 'the preview is drawn again');
+        await page.screenshot({ path: join(out, 'proposals-laptop-recovered.png') });
+        shots.push('proposals-laptop-recovered.png');
+        const beforeKeep = journalOf(folder).length;
+        await page.click('[data-pv="keep"]');
+        const recovered = await grows(folder, beforeKeep, 'Keep after undo');
+        assert(recovered.kind === 'change_set' && recovered.proposal === 5 && recovered.landed_on?.[0] === 'DP-LD-101', `kept after undo: ${JSON.stringify(recovered)}`);
+        // The band closes before Keep lands. Wait for the live drawing of
+        // the move, not just the first live drawing after it closes.
+        await page.waitForFunction(([id, left]) => {
+          const v = window.agentdrafterViewer;
+          const place = v.summary.objects.findIndex((o) => o.id === id);
+          return !document.querySelector('[data-preview]') && !v.summary.preview && place >= 0 && Math.abs(v.bounds([place])[0] - left) < 1e-6;
+        }, [ringId, proposedRing.bounds[0]]);
         // The refusals this check makes are the 422s the browser logs: the
-        // refused keep, and the fourth's drawing asked for by its card and its band.
+        // refused keep, the fourth's card and band, and the fifth's band.
         assert(problems.filter((p) => !p.includes('422')).length === 0, problems.join('; '));
         await context.close();
         await server.stop();
