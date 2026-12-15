@@ -6,7 +6,7 @@
 //! taken only when no other snap is in reach, as it lies everywhere on
 //! every object. Plain computation, tested natively; `web` draws it.
 
-use agentdrafter_core::{nearest, DisplayList, DisplaySnap, Outline, SnapKind};
+use agentdrafter_core::{nearest, outlines, DisplayList, DisplaySnap, Outline, SnapKind};
 
 /// Which of two snaps about as near the cursor wins: AutoCAD's ends and
 /// crossings first, then middles and centres, then the rest.
@@ -31,6 +31,28 @@ pub fn bit(kind: SnapKind) -> u32 {
         .iter()
         .position(|&k| k == kind)
         .map_or(0, |i| 1 << i)
+}
+
+/// The fills named by one sheet's display list. Only a hover that falls
+/// back to Nearest needs their outlines. Keep them until the sheet goes.
+#[derive(Default)]
+pub struct OutlineCache {
+    edges: Vec<usize>,
+    outlines: Option<Vec<Outline>>,
+}
+
+impl OutlineCache {
+    pub fn new(edges: Vec<usize>) -> Self {
+        Self {
+            edges,
+            outlines: None,
+        }
+    }
+
+    fn get(&mut self, list: &DisplayList) -> &[Outline] {
+        self.outlines
+            .get_or_insert_with(|| outlines(list, &self.edges))
+    }
 }
 
 /// A snap in reach of the cursor.
@@ -66,7 +88,7 @@ fn rank(kind: SnapKind) -> usize {
 pub fn candidates(
     snaps: &[DisplaySnap],
     list: &DisplayList,
-    outlines: &[Outline],
+    outlines: &mut OutlineCache,
     running: u32,
     at: [f64; 2],
     reach: f64,
@@ -109,7 +131,7 @@ pub fn candidates(
         });
     }
     if found.is_empty() && running & bit(SnapKind::Nearest) != 0 {
-        if let Some((object, p)) = nearest(list, outlines, at, reach) {
+        if let Some((object, p)) = nearest(list, outlines.get(list), at, reach) {
             found.push(Candidate {
                 snap: SnapKind::Nearest,
                 object,
@@ -145,7 +167,7 @@ pub fn candidates(
 
 #[cfg(test)]
 mod tests {
-    use agentdrafter_core::{Color, Item, Point3, Shape};
+    use agentdrafter_core::{Color, FillRule, Item, Point3, Shape};
 
     use super::*;
 
@@ -171,7 +193,7 @@ mod tests {
         let found = candidates(
             &snaps,
             &DisplayList::default(),
-            &[],
+            &mut OutlineCache::default(),
             RUNNING,
             [0.0, 0.0],
             2.0,
@@ -192,7 +214,7 @@ mod tests {
         let found = candidates(
             &snaps,
             &DisplayList::default(),
-            &[],
+            &mut OutlineCache::default(),
             RUNNING,
             [0.0, 0.0],
             2.0,
@@ -223,7 +245,7 @@ mod tests {
         let found = candidates(
             &snaps,
             &DisplayList::default(),
-            &[],
+            &mut OutlineCache::default(),
             RUNNING,
             [0.0, 0.0],
             10.0,
@@ -242,7 +264,7 @@ mod tests {
         let found = candidates(
             &snaps,
             &DisplayList::default(),
-            &[],
+            &mut OutlineCache::default(),
             RUNNING,
             [0.0, 0.0],
             2.0,
@@ -264,7 +286,7 @@ mod tests {
         let found = candidates(
             &snaps,
             &DisplayList::default(),
-            &[],
+            &mut OutlineCache::default(),
             only_ends,
             [0.0, 0.0],
             2.0,
@@ -276,7 +298,7 @@ mod tests {
         assert!(candidates(
             &snaps,
             &DisplayList::default(),
-            &[],
+            &mut OutlineCache::default(),
             0,
             [0.0, 0.0],
             2.0,
@@ -285,9 +307,8 @@ mod tests {
         .is_empty());
     }
 
-    #[test]
-    fn nearest_is_taken_only_when_nothing_else_is_in_reach() {
-        let list = DisplayList {
+    fn sheet(shape: Shape) -> DisplayList {
+        DisplayList {
             items: vec![Item {
                 object: 4,
                 part: None,
@@ -300,25 +321,79 @@ mod tests {
                 true_color: None,
                 plot_style: None,
                 transparency: 0,
-                shape: Shape::Stroke {
-                    lineweight: 0.25,
-                    runs: vec![vec![[0.0, 0.0], [10.0, 0.0]]],
-                },
+                shape,
             }],
             ..DisplayList::default()
-        };
+        }
+    }
+
+    #[test]
+    fn nearest_is_taken_only_when_nothing_else_is_in_reach() {
+        let list = sheet(Shape::Stroke {
+            lineweight: 0.25,
+            runs: vec![vec![[0.0, 0.0], [10.0, 0.0]]],
+        });
         let running = bit(SnapKind::Endpoint) | bit(SnapKind::Nearest);
-        let found = candidates(&[], &list, &[], running, [3.0, 0.4], 1.0, 0.01);
+        let mut cache = OutlineCache::default();
+        let found = candidates(&[], &list, &mut cache, running, [3.0, 0.4], 1.0, 0.01);
         assert_eq!(found.len(), 1);
         assert_eq!(
             (found[0].snap, found[0].object, found[0].at),
             (SnapKind::Nearest, 4, [3.0, 0.0, 0.0])
         );
         let end = [snap(4, SnapKind::Endpoint, 3.5, 0.0)];
-        let found = candidates(&end, &list, &[], running, [3.0, 0.4], 1.0, 0.01);
+        let found = candidates(&end, &list, &mut cache, running, [3.0, 0.4], 1.0, 0.01);
         assert_eq!(
             found.iter().map(|c| c.snap).collect::<Vec<_>>(),
             [SnapKind::Endpoint]
         );
+    }
+
+    fn wide_polyline() -> DisplayList {
+        let quad = |x| vec![[x, -2.0], [x + 10.0, -2.0], [x + 10.0, 2.0], [x, 2.0]];
+        sheet(Shape::Fill {
+            rule: FillRule::NonZero,
+            contours: vec![quad(0.0), quad(10.0)],
+        })
+    }
+
+    #[test]
+    fn without_nearest_even_an_empty_hover_leaves_the_outlines_unbuilt() {
+        let list = wide_polyline();
+        let mut cache = OutlineCache::new(vec![0]);
+        let ends = [snap(4, SnapKind::Endpoint, 0.0, 0.0)];
+        for running in [0, bit(SnapKind::Endpoint) | bit(SnapKind::Midpoint)] {
+            assert!(
+                candidates(&ends, &list, &mut cache, running, [10.0, 1.5], 1.0, 0.01).is_empty()
+            );
+            assert!(cache.outlines.is_none());
+        }
+    }
+
+    #[test]
+    fn only_the_first_hover_that_falls_back_to_nearest_builds_the_outlines() {
+        let list = wide_polyline();
+        let mut cache = OutlineCache::new(vec![0]);
+        let ends = [snap(4, SnapKind::Endpoint, 0.0, 0.0)];
+        let running = bit(SnapKind::Endpoint) | bit(SnapKind::Nearest);
+        let hover = |cache: &mut OutlineCache, at| {
+            let found = candidates(&ends, &list, cache, running, at, 1.0, 0.01);
+            assert_eq!(found.len(), 1);
+            (found[0].snap, found[0].object, found[0].at)
+        };
+        assert_eq!(hover(&mut cache, [0.1, 0.0]).0, SnapKind::Endpoint);
+        assert!(cache.outlines.is_none());
+
+        // At the join, snap to the long edge, never the internal seam.
+        assert_eq!(
+            hover(&mut cache, [10.0, 1.5]),
+            (SnapKind::Nearest, 4, [10.0, 2.0, 0.0])
+        );
+        let pieces = cache.outlines.as_ref().unwrap()[0].pieces.as_ptr();
+        assert_eq!(
+            hover(&mut cache, [14.0, -2.5]),
+            (SnapKind::Nearest, 4, [14.0, -2.0, 0.0])
+        );
+        assert_eq!(cache.outlines.as_ref().unwrap()[0].pieces.as_ptr(), pieces);
     }
 }

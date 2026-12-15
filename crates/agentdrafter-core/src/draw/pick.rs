@@ -273,8 +273,8 @@ pub struct Outline {
 
 /// The outlines of the fills `edges` names by their places among `list`'s
 /// items, in order, as the display list's `edges` gives them: a polyline's
-/// with width, a solid's and a donut's. Worked out once a sheet is drawn,
-/// for [`nearest`] to look along.
+/// with width, a solid's and a donut's. Worked out on the first call to
+/// [`nearest`] that needs them, then kept for later hovers.
 pub fn outlines(list: &DisplayList, edges: &[usize]) -> Vec<Outline> {
     edges
         .iter()
@@ -292,53 +292,162 @@ pub fn outlines(list: &DisplayList, edges: &[usize]) -> Vec<Outline> {
         .collect()
 }
 
+type Edge = (Point2, Point2);
+
+/// A bounding volume hierarchy over one fill. Keep the edges in drawing
+/// order for Nearest's tie breaking. The tree only orders the searches.
+struct EdgeIndex {
+    edges: Vec<Edge>,
+    nodes: Vec<EdgeNode>,
+}
+
+/// Nodes are in depth-first order. On a miss, skip the entire subtree.
+/// A leaf holds a short run of edges, a branch holds none.
+struct EdgeNode {
+    bounds: Bounds,
+    edges: std::ops::Range<usize>,
+    closed: bool,
+    skip: usize,
+}
+
+impl EdgeIndex {
+    fn new(contours: &[Vec<Point2>]) -> Self {
+        let mut edges = Vec::new();
+        let mut leaves = Vec::new();
+        for ring in contours.iter().filter(|r| r.len() >= 3) {
+            let start = edges.len();
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                if a != b {
+                    edges.push((a, b));
+                }
+            }
+            // Keep small contours (in particular, whole dashes) together
+            // so a ray can dismiss many closed contours at once. Index a
+            // longer contour by its individual edges.
+            let end = edges.len();
+            if end == start {
+                continue;
+            }
+            if end - start <= 8 {
+                leaves.push((Bounds::of(ring.iter().copied()).unwrap(), start..end));
+            } else {
+                for (i, &(a, b)) in edges.iter().enumerate().skip(start) {
+                    leaves.push((edge_bounds(a, b, 0.0), i..i + 1));
+                }
+            }
+        }
+        let mut index = Self {
+            edges,
+            nodes: Vec::with_capacity(2 * leaves.len()),
+        };
+        if !leaves.is_empty() {
+            index.build(&mut leaves);
+        }
+        index
+    }
+
+    fn build(&mut self, leaves: &mut [(Bounds, std::ops::Range<usize>)]) {
+        let bounds = Bounds::of(leaves.iter().flat_map(|(b, _)| [b.min, b.max])).unwrap();
+        let node = self.nodes.len();
+        self.nodes.push(EdgeNode {
+            bounds,
+            edges: if leaves.len() == 1 {
+                leaves[0].1.clone()
+            } else {
+                0..0
+            },
+            // A nonempty closed contour has at least two nonzero edges.
+            closed: leaves.iter().all(|(_, range)| range.len() > 1),
+            skip: node + 1,
+        });
+        if leaves.len() > 1 {
+            let axis = usize::from(bounds.height() > bounds.width());
+            let center = |b: Bounds| b.min[axis] * 0.5 + b.max[axis] * 0.5;
+            let mid = leaves.len() / 2;
+            leaves.select_nth_unstable_by(mid, |a, b| center(a.0).total_cmp(&center(b.0)));
+            let (left, right) = leaves.split_at_mut(mid);
+            self.build(left);
+            self.build(right);
+            self.nodes[node].skip = self.nodes.len();
+        }
+    }
+
+    fn visit(&self, intersects: impl Fn(&EdgeNode) -> bool, mut visit: impl FnMut(usize, Edge)) {
+        let mut i = 0;
+        while let Some(node) = self.nodes.get(i) {
+            if intersects(node) {
+                for n in node.edges.clone() {
+                    visit(n, self.edges[n]);
+                }
+                i += 1;
+            } else {
+                i = node.skip;
+            }
+        }
+    }
+}
+
+fn edge_bounds(a: Point2, b: Point2, pad: f64) -> Bounds {
+    Bounds {
+        min: [a[0].min(b[0]) - pad, a[1].min(b[1]) - pad],
+        max: [a[0].max(b[0]) + pad, a[1].max(b[1]) + pad],
+    }
+}
+
+fn overlaps(a: Bounds, b: Bounds) -> bool {
+    a.max[0] >= b.min[0] && a.min[0] <= b.max[0] && a.max[1] >= b.min[1] && a.min[1] <= b.max[1]
+}
+
+// In fractions of the edge's length, for both touching and repeated cuts.
+const CUT_TOL: f64 = 8.0 * f64::EPSILON;
+
+fn add_cuts((a, b): Edge, (c, d): Edge, length: f64, on: f64, cuts: &mut Vec<f64>) {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    for p in [c, d] {
+        if to_segment(p, a, b) <= on {
+            cuts.push(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (length * length));
+        }
+    }
+    let (ex, ey) = (d[0] - c[0], d[1] - c[1]);
+    let across = dx * ey - dy * ex;
+    if across.abs() > f64::EPSILON * length * ex.hypot(ey) {
+        let t = ((c[0] - a[0]) * ey - (c[1] - a[1]) * ex) / across;
+        let u = ((c[0] - a[0]) * dy - (c[1] - a[1]) * dx) / across;
+        if (0.0..=1.0).contains(&u) {
+            cuts.push(t);
+        }
+    }
+}
+
 /// The outer outline of a fill: the pieces of its contours' edges that
 /// have the fill on one side and not the other. A polyline with width is
 /// drawn as a contour for each segment, and where two meet, their shared
 /// end, a seam, has the fill on both sides: it is no edge of what is drawn,
 /// and neither is an edge inside another contour.
-pub(crate) fn fill_outline(rule: FillRule, contours: &[Vec<Point2>]) -> Vec<(Point2, Point2)> {
-    // In fractions of the edge's length, for both touching and repeated cuts.
-    const CUT_TOL: f64 = 8.0 * f64::EPSILON;
-    let edges: Vec<(Point2, Point2)> = contours
-        .iter()
-        .filter(|ring| ring.len() >= 3)
-        .flat_map(|ring| (0..ring.len()).map(move |i| (ring[i], ring[(i + 1) % ring.len()])))
-        .filter(|(a, b)| a != b)
-        .collect();
+pub(crate) fn fill_outline(rule: FillRule, contours: &[Vec<Point2>]) -> Vec<Edge> {
+    let index = EdgeIndex::new(contours);
+    let mut cuts = Vec::new();
     let mut out = Vec::new();
-    for (n, &(a, b)) in edges.iter().enumerate() {
+    for (n, &(a, b)) in index.edges.iter().enumerate() {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let length = dx.hypot(dy);
         // Where other edges cross or touch it cut it into pieces, each
         // wholly an edge of the fill or not. Allow only for roundoff on
         // this edge, or the opposite corner of a thin band can cut it.
         let on = CUT_TOL * length;
-        let mut cuts = vec![0.0, 1.0];
-        for (m, &(c, d)) in edges.iter().enumerate() {
-            if m == n
-                || c[0].max(d[0]) < a[0].min(b[0]) - on
-                || c[0].min(d[0]) > a[0].max(b[0]) + on
-                || c[1].max(d[1]) < a[1].min(b[1]) - on
-                || c[1].min(d[1]) > a[1].max(b[1]) + on
-            {
-                continue;
-            }
-            for p in [c, d] {
-                if to_segment(p, a, b) <= on {
-                    cuts.push(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (length * length));
+        cuts.clear();
+        cuts.extend([0.0, 1.0]);
+        let bounds = edge_bounds(a, b, on);
+        index.visit(
+            |node| overlaps(node.bounds, bounds),
+            |m, (c, d)| {
+                if m == n || !overlaps(edge_bounds(c, d, 0.0), bounds) {
+                    return;
                 }
-            }
-            let (ex, ey) = (d[0] - c[0], d[1] - c[1]);
-            let across = dx * ey - dy * ex;
-            if across.abs() > f64::EPSILON * length * ex.hypot(ey) {
-                let t = ((c[0] - a[0]) * ey - (c[1] - a[1]) * ex) / across;
-                let u = ((c[0] - a[0]) * dy - (c[1] - a[1]) * dx) / across;
-                if (0.0..=1.0).contains(&u) {
-                    cuts.push(t);
-                }
-            }
-        }
+                add_cuts((a, b), (c, d), length, on, &mut cuts);
+            },
+        );
         cuts.retain(|t| (0.0..=1.0).contains(t));
         cuts.sort_by(f64::total_cmp);
         cuts.dedup_by(|x, y| (*x - *y).abs() <= CUT_TOL);
@@ -347,7 +456,7 @@ pub(crate) fn fill_outline(rule: FillRule, contours: &[Vec<Point2>]) -> Vec<(Poi
         for pair in cuts.windows(2) {
             let (p, q) = (at(pair[0]), at(pair[1]));
             let mid = (pair[0] + pair[1]) / 2.0 * length;
-            if p != q && separates_fill(rule, &edges, a, tangent, mid) {
+            if p != q && separates_fill(rule, &index, a, tangent, mid) {
                 out.push((p, q));
             }
         }
@@ -355,50 +464,100 @@ pub(crate) fn fill_outline(rule: FillRule, contours: &[Vec<Point2>]) -> Vec<(Poi
     out
 }
 
-/// Cast a ray to the right from the piece's midpoint. Only edges along
-/// the piece can pass through that point after the cuts. They change the
-/// winding from the right side to the left, cancelling at a shared seam.
-fn separates_fill(
-    rule: FillRule,
-    edges: &[(Point2, Point2)],
+/// In coordinates along the edge and to its right, the midpoint is
+/// (mid, 0) from a. Work locally to keep it on the edge far from the origin.
+struct Ray {
     a: Point2,
-    [tx, ty]: Point2,
+    tangent: Point2,
     mid: f64,
-) -> bool {
-    // In coordinates along the edge and to its right, the midpoint is
-    // (mid, 0) from a. Work locally to keep it on the edge far from the origin.
-    let project = |p: Point2| {
-        let (x, y) = (p[0] - a[0], p[1] - a[1]);
-        let v = x * tx + y * ty - mid;
+}
+
+impl Ray {
+    fn project(&self, p: Point2) -> (f64, f64, bool) {
+        let [tx, ty] = self.tangent;
+        let (x, y) = (p[0] - self.a[0], p[1] - self.a[1]);
+        let v = x * tx + y * ty - self.mid;
         let (sx, sy) = (x * ty, y * tx);
         let s = sx - sy;
         // Bound roundoff in the projection independently of the fill's size.
         let col_tol = 4.0 * f64::EPSILON * (sx.abs() + sy.abs());
         (v, s, s.abs() <= col_tol)
-    };
-    let (mut right, mut delta) = (0, 0);
-    for &(c, d) in edges {
-        let (vc, sc, c_on_line) = project(c);
-        let (vd, sd, d_on_line) = project(d);
-        // As in inside(), count a crossing at a vertex only once.
-        if (vc <= 0.0) == (vd <= 0.0) {
-            continue;
-        }
-        let dir = if vd > vc { 1 } else { -1 };
-        if c_on_line && d_on_line {
-            delta += dir;
-        } else {
-            let alpha = -vc / (vd - vc);
-            if sc + alpha * (sd - sc) > 0.0 {
-                right += dir;
-            }
-        }
     }
-    let filled = |winding: i32| match rule {
-        FillRule::NonZero => winding != 0,
-        FillRule::EvenOdd => winding & 1 != 0,
-    };
-    filled(right + delta) != filled(right)
+
+    fn intersects(&self, node: &EdgeNode, collinear: bool) -> bool {
+        let [tx, ty] = self.tangent;
+        let Bounds { min, max } = node.bounds;
+        let (x0, x1) = (min[0] - self.a[0], max[0] - self.a[0]);
+        let (y0, y1) = (min[1] - self.a[1], max[1] - self.a[1]);
+        // Fall back to the leaf tests if the local frame overflows.
+        if !(x0.abs() + x1.abs() + y0.abs() + y1.abs() + self.mid).is_finite() {
+            return true;
+        }
+        // Use the same operations, in the same order, as project. Each
+        // is monotone in each coordinate (with the sign of its factor),
+        // so these extrema bound even the rounded v's without any slack.
+        let (vx0, vx1) = (x0 * tx, x1 * tx);
+        let (vy0, vy1) = (y0 * ty, y1 * ty);
+        let v_min = vx0.min(vx1) + vy0.min(vy1) - self.mid;
+        let v_max = vx0.max(vx1) + vy0.max(vy1) - self.mid;
+        if v_min > 0.0 || v_max <= 0.0 {
+            return false;
+        }
+
+        let (sx0, sx1) = (x0 * ty, x1 * ty);
+        let (sy0, sy1) = (y0 * tx, y1 * tx);
+        let s_min = sx0.min(sx1) - sy0.max(sy1);
+        let s_max = sx0.max(sx1) - sy0.min(sy1);
+        let tol = 4.0 * f64::EPSILON * (sx0.abs().max(sx1.abs()) + sy0.abs().max(sy1.abs()));
+        if collinear {
+            return s_min <= tol && s_max >= -tol;
+        }
+        // Allow for interpolation as well. A group of complete contours
+        // wholly on the right contributes zero: every entry has an exit.
+        let slack = (2.0 * tol).max(f64::MIN_POSITIVE);
+        s_max >= -slack && !(node.closed && s_min > slack)
+    }
+
+    fn crossings(&self, index: &EdgeIndex, collinear: bool) -> i32 {
+        let mut winding = 0;
+        index.visit(
+            |node| self.intersects(node, collinear),
+            |_, (c, d)| {
+                let (vc, sc, c_on_line) = self.project(c);
+                let (vd, sd, d_on_line) = self.project(d);
+                // As in inside(), count a crossing at a vertex only once.
+                if (vc <= 0.0) == (vd <= 0.0) || (c_on_line && d_on_line) != collinear {
+                    return;
+                }
+                let dir = if vd > vc { 1 } else { -1 };
+                if collinear {
+                    winding += dir;
+                } else {
+                    let alpha = -vc / (vd - vc);
+                    if sc + alpha * (sd - sc) > 0.0 {
+                        winding += dir;
+                    }
+                }
+            },
+        );
+        winding
+    }
+}
+
+/// Only edges along the piece can pass through its midpoint after the
+/// cuts. They change the winding from right to left. A shared seam cancels
+/// here, before casting a ray through all the remaining seams.
+fn separates_fill(rule: FillRule, index: &EdgeIndex, a: Point2, tangent: Point2, mid: f64) -> bool {
+    let ray = Ray { a, tangent, mid };
+    let delta = ray.crossings(index, true);
+    if delta == 0 {
+        return false;
+    }
+    if rule == FillRule::EvenOdd {
+        return delta & 1 != 0;
+    }
+    let right = ray.crossings(index, false);
+    (right + delta != 0) != (right != 0)
 }
 
 /// The point of a stroke drawn on the page itself nearest `at`, within
@@ -635,6 +794,141 @@ mod tests {
                 .iter()
                 .all(|&(a, b)| to_segment(join, a, b) > width * 0.4));
         }
+    }
+
+    // The full scan before indexing. Keep the cut and projection math
+    // the same, but visit every edge and count both windings in one pass.
+    fn brute_outline(rule: FillRule, contours: &[Vec<Point2>]) -> Vec<Edge> {
+        let edges: Vec<_> = contours
+            .iter()
+            .filter(|r| r.len() >= 3)
+            .flat_map(|r| (0..r.len()).map(|i| (r[i], r[(i + 1) % r.len()])))
+            .filter(|(a, b)| a != b)
+            .collect();
+        let mut out = Vec::new();
+        for (n, &(a, b)) in edges.iter().enumerate() {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let length = dx.hypot(dy);
+            let on = CUT_TOL * length;
+            let mut cuts = vec![0.0, 1.0];
+            for (m, &(c, d)) in edges.iter().enumerate() {
+                if m != n && overlaps(edge_bounds(c, d, 0.0), edge_bounds(a, b, on)) {
+                    add_cuts((a, b), (c, d), length, on, &mut cuts);
+                }
+            }
+            cuts.retain(|t| (0.0..=1.0).contains(t));
+            cuts.sort_by(f64::total_cmp);
+            cuts.dedup_by(|x, y| (*x - *y).abs() <= CUT_TOL);
+            let at = |t: f64| [a[0] + t * dx, a[1] + t * dy];
+            for pair in cuts.windows(2) {
+                let (p, q) = (at(pair[0]), at(pair[1]));
+                let ray = Ray {
+                    a,
+                    tangent: [dx / length, dy / length],
+                    mid: (pair[0] + pair[1]) / 2.0 * length,
+                };
+                let (mut right, mut delta) = (0, 0);
+                for &(c, d) in &edges {
+                    let (vc, sc, c_on_line) = ray.project(c);
+                    let (vd, sd, d_on_line) = ray.project(d);
+                    if (vc <= 0.0) != (vd <= 0.0) {
+                        let dir = if vd > vc { 1 } else { -1 };
+                        if c_on_line && d_on_line {
+                            delta += dir;
+                        } else if sc + (-vc / (vd - vc)) * (sd - sc) > 0.0 {
+                            right += dir;
+                        }
+                    }
+                }
+                let filled = |w: i32| match rule {
+                    FillRule::NonZero => w != 0,
+                    FillRule::EvenOdd => w & 1 != 0,
+                };
+                if p != q && filled(right + delta) != filled(right) {
+                    out.push((p, q));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn indexed_outlines_match_the_full_scan_piece_for_piece() {
+        let compare = |rings: &[Vec<Point2>]| {
+            for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                assert_eq!(
+                    fill_outline(rule, rings),
+                    brute_outline(rule, rings),
+                    "{rule:?} {rings:?}"
+                );
+            }
+        };
+        let rect = |x, y, w, h| vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+        let mut rings = vec![
+            rect(0.0, 0.0, 10.0, 10.0),
+            rect(2.0, 2.0, 6.0, 6.0),
+            rect(3.0, 3.0, 4.0, 4.0),
+        ];
+        compare(&rings);
+        rings[1].reverse();
+        compare(&rings);
+        // A ray through a vertex, an edge shared in part and two very
+        // close cuts. The many-sided ring is split across several leaves.
+        rings.push(vec![[3.0, -4.0], [5.0, -1.0], [7.0, -4.0]]);
+        compare(&rings);
+        rings.push(rect(5.0, 0.0, 8.0, 5.0));
+        rings.push(rect(5.0 - 5e-9, -2.0, 1e-8, 20.0));
+        rings.push(
+            (0..19)
+                .map(|i| {
+                    let (s, c) = (f64::from(i) * std::f64::consts::TAU / 19.0).sin_cos();
+                    [4.0 + 7.0 * c, 4.0 + 7.0 * s]
+                })
+                .collect(),
+        );
+        compare(&rings);
+
+        for width in [0.01, 1e-6] {
+            for origin in [0.0, 1e9] {
+                for angle in [0_f64, 37.0, 129.0] {
+                    let (s, c) = angle.to_radians().sin_cos();
+                    let at = |x, y| [origin + x * c - y * s, -origin + x * s + y * c];
+                    let drawn = super::super::polyline::draw(
+                        &[
+                            at(0.0, 0.0),
+                            at(10000.0, 0.0),
+                            at(20000.0, 0.0),
+                            at(20000.0, 10000.0),
+                            at(5000.0, -10000.0),
+                        ],
+                        false,
+                        |_| 0.0,
+                        |_| [width; 2],
+                        None,
+                        1e-6,
+                    );
+                    compare(&drawn.fills);
+                }
+            }
+        }
+        let dashes: Vec<_> = (0..32)
+            .map(|i| rect(3.0 * f64::from(i), 0.0, 2.0, 1.0))
+            .collect();
+        compare(&dashes);
+    }
+
+    #[test]
+    fn a_long_wide_polyline_keeps_both_sides_and_only_the_two_end_caps() {
+        let points: Vec<_> = (0..=2000).map(|i| [f64::from(i), 0.0]).collect();
+        let drawn = super::super::polyline::draw(&points, false, |_| 0.0, |_| [0.5; 2], None, 1e-6);
+        let pieces = fill_outline(FillRule::NonZero, &drawn.fills);
+        assert_eq!(pieces.len(), 4002);
+        let caps: Vec<_> = pieces
+            .iter()
+            .filter(|(a, b)| a[0] == b[0])
+            .map(|(a, _)| a[0])
+            .collect();
+        assert_eq!(caps, [0.0, 2000.0]);
     }
 
     #[test]

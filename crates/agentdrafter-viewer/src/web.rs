@@ -73,16 +73,14 @@ use web_sys::{
     WebGlTexture, WebGlUniformLocation, WebGlVertexArrayObject,
 };
 
-use agentdrafter_core::{
-    object_bounds, outlines, pick, Bounds, Color, DisplayList, DisplaySnap, Outline, Shape,
-};
+use agentdrafter_core::{object_bounds, pick, Bounds, Color, DisplayList, DisplaySnap, Shape};
 
 use crate::ghosts::{self, Ghost};
 use crate::grid::{first_line, grid};
 use crate::mesh::{read_reply, screen_rgba, Kind, Mesh, Run, Span};
 use crate::overlay::{crosshair, marker, triangles, Segment};
 use crate::preview::{self, Preview};
-use crate::snapping::{candidates, Candidate};
+use crate::snapping::{candidates, Candidate, OutlineCache};
 use crate::tools::{tool_for, Context, ObjectInfo, SnapRef, Taken, Tools};
 
 const IMAGE_VERTEX: &str = r#"#version 300 es
@@ -428,7 +426,7 @@ struct Loaded {
     /// The object snaps the sheet came with.
     snaps: Vec<DisplaySnap>,
     /// The outlines of the fills the nearest snap finds a point on.
-    outlines: Vec<Outline>,
+    outlines: OutlineCache,
     /// With a change set, how its preview is marked.
     preview: Option<Preview>,
     origin: [f64; 2],
@@ -687,7 +685,7 @@ impl Viewer {
         let mut loaded = self.upload(&mesh, sheet.millimetres_per_unit, sheet.display_list)?;
         loaded.preview = shown;
         loaded.snaps = snaps;
-        loaded.outlines = outlines(&loaded.list, &edges);
+        loaded.outlines = OutlineCache::new(edges);
         self.bind_colors(&loaded);
         self.sheet = Some(loaded);
         Ok(summary)
@@ -743,11 +741,11 @@ impl Viewer {
             self.caught.clear();
             return 0;
         }
-        self.caught = match &self.sheet {
+        self.caught = match self.sheet.as_mut() {
             Some(sheet) => candidates(
                 &sheet.snaps,
                 &sheet.list,
-                &sheet.outlines,
+                &mut sheet.outlines,
                 self.running,
                 [x, y],
                 reach,
@@ -2266,7 +2264,7 @@ impl Viewer {
         Ok(Loaded {
             list,
             snaps: Vec::new(),
-            outlines: Vec::new(),
+            outlines: OutlineCache::default(),
             preview: None,
             origin: mesh.origin,
             paper: mesh.paper,
