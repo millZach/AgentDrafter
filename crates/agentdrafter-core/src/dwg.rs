@@ -87,9 +87,9 @@ const NEW_SHEET_VERSION: DxfVersion = DxfVersion::AC1032;
 /// it, written into every DWG AgentDrafter builds. A build replaces an
 /// existing DWG only when it carries it. Its value is [`BUILT`] for a sheet
 /// built on its own, and adds semicolon-separated fields for a sheet of a set:
-/// optional `id=<set_id>`, optional `sheet=<sheet>`, optional `rows=<rows>`,
-/// and trailing `set=<set_path>` (always last so a set folder holding `;`
-/// parses to the end of the value) (#234).
+/// optional `id=<set_id>`, optional `sheet=<sheet>`, optional `rows=<rows>`
+/// or `rows_enc=<encoded>`, and trailing `set=<set_path>` (always last so a
+/// set folder holding `;` parses to the end of the value) (#234).
 const BUILD_MARK: &str = "AgentDrafter";
 
 /// The build mark's value for a sheet built on its own.
@@ -112,9 +112,9 @@ pub(crate) struct BuildMark {
     /// saved under another name is never mistaken for a leftover (#234).
     pub sheet: Option<String>,
     /// The rows file the sheet's row is in, relative to the set's folder,
-    /// as the set reaches it, such as `rows/areas.yaml`: named only for a
-    /// sheet of a set whose rows are in more than one rows file, and only
-    /// when the path holds no `;`. None otherwise.
+    /// such as `rows/areas.yaml`. A set with several rows files writes the
+    /// path verbatim as `rows=<rows>` unless it holds `;`, in which case
+    /// `rows_enc=<encoded>` escapes `%` as `%25` and `;` as `%3B`.
     pub rows: Option<String>,
 }
 
@@ -3532,7 +3532,10 @@ fn mark_value(mark: &BuildMark) -> String {
         }
     }
     if let Some(rows) = &mark.rows {
-        if !rows.is_empty() && !rows.contains(';') {
+        if rows.contains(';') {
+            out.push_str("; rows_enc=");
+            out.push_str(&rows.replace('%', "%25").replace(';', "%3B"));
+        } else if !rows.is_empty() {
             out.push_str("; rows=");
             out.push_str(rows);
         }
@@ -3546,9 +3549,25 @@ fn mark_value(mark: &BuildMark) -> String {
     out
 }
 
+/// Decodes `%XX` escapes in `rows_enc=` as bytes before checking UTF-8.
+fn decode_mark_value(value: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(value.len());
+    let mut bytes = value.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)?;
+            let low = char::from(bytes.next()?).to_digit(16)?;
+            decoded.push(((high << 4) | low) as u8);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
 /// The build mark among a drawing's custom properties, if one of them is
-/// it. Accepts both the current format (`id`, `sheet`, `rows`, `set`) and
-/// legacy marks (`build`, `build; set=...`, `build; rows=...; set=...`).
+/// it. Accepts the current format (`id`, `sheet`, `rows` or `rows_enc`, `set`)
+/// and legacy marks (`build`, `build; set=...`, `build; rows=...; set=...`).
 fn mark_in(properties: &[(String, String)]) -> Option<BuildMark> {
     properties
         .iter()
@@ -3598,11 +3617,18 @@ fn mark_in(properties: &[(String, String)]) -> Option<BuildMark> {
                     }
                     sheet = Some(val.to_owned());
                 } else {
-                    let val = part.strip_prefix("rows=")?;
-                    if rows.is_some() || val.is_empty() {
+                    if rows.is_some() {
                         return None;
                     }
-                    rows = Some(val.to_owned());
+                    let path = if let Some(val) = part.strip_prefix("rows=") {
+                        val.to_owned()
+                    } else {
+                        decode_mark_value(part.strip_prefix("rows_enc=")?)?
+                    };
+                    if path.is_empty() {
+                        return None;
+                    }
+                    rows = Some(path);
                 }
                 rest = next;
             }
@@ -5124,7 +5150,15 @@ mod tests {
 
     #[test]
     fn a_built_dwg_carries_the_build_mark() {
+        use crate::convert::DwgVersion;
+
         let dir = scratch("marked");
+        let with_rows = |path: &str| BuildMark {
+            set: Some("..".into()),
+            rows: Some(path.into()),
+            ..ON_ITS_OWN
+        };
+        let semicolon = with_rows("rows/a; b 50%.yaml");
         for (name, mark, value) in [
             ("alone.dwg", ON_ITS_OWN, "build"),
             (
@@ -5156,6 +5190,26 @@ mod tests {
                     rows: Some("rows/areas.yaml".into()),
                 },
                 "build; sheet=AREA-01; rows=rows/areas.yaml; set=../a; set=b",
+            ),
+            (
+                "semicolon.dwg",
+                semicolon.clone(),
+                "build; rows_enc=rows/a%3B b 50%25.yaml; set=..",
+            ),
+            (
+                "percent.dwg",
+                with_rows("rows/50%.yaml"),
+                "build; rows=rows/50%.yaml; set=..",
+            ),
+            (
+                "literal-escape.dwg",
+                with_rows("rows/%3B.yaml"),
+                "build; rows=rows/%3B.yaml; set=..",
+            ),
+            (
+                "utf8.dwg",
+                with_rows("rows/café;%3B.yaml"),
+                "build; rows_enc=rows/café%3B%253B.yaml; set=..",
             ),
             (
                 "far.dwg",
@@ -5197,6 +5251,33 @@ mod tests {
             fs::write(&dwg, &bytes).unwrap();
             assert_eq!(build_mark(&dwg), Some(mark), "{name}, as AD");
         }
+        for (name, format, version) in [
+            ("old.dwg", DrawingFormat::Dwg, DwgVersion::R2000),
+            ("ascii.dxf", DrawingFormat::Dxf, DwgVersion::R2018),
+            ("binary.dxf", DrawingFormat::DxfBinary, DwgVersion::R2018),
+        ] {
+            let path = dir.join(name);
+            let (bytes, _) = write_new_sheet_in_version(
+                &record(empty_sheet()),
+                &|t| t.position,
+                &|_| MTextBox::default(),
+                &semicolon,
+                format,
+                version,
+            )
+            .unwrap();
+            fs::write(&path, bytes).unwrap();
+            // DWG 2000 keeps the mark in a named objects dictionary XRecord,
+            // which only the full drawing reader sees.
+            assert_eq!(
+                drawing_build_mark(&path),
+                Ok(Some(semicolon.clone())),
+                "{name}"
+            );
+            if format.is_dxf() {
+                assert_eq!(build_mark(&path), Some(semicolon.clone()), "{name}");
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -5229,6 +5310,17 @@ mod tests {
             })
         );
         assert_eq!(
+            mark(&[(
+                "AgentDrafter",
+                "build; rows_enc=r/café%3b50%25-%C3%A9.yaml; set=../a; rows=c"
+            )]),
+            Some(BuildMark {
+                set: Some("../a; rows=c".into()),
+                rows: Some("r/café;50%-é.yaml".into()),
+                ..ON_ITS_OWN
+            })
+        );
+        assert_eq!(
             mark(&[("AgentDrafter", "build; id=job-1; sheet=S-01")]),
             Some(BuildMark {
                 set: None,
@@ -5245,6 +5337,15 @@ mod tests {
             &[("AgentDrafter", "build; sheet=S-01")],
             &[("AgentDrafter", "build; rows=r.yaml; set=")],
             &[("AgentDrafter", "build; rows=; set=..")],
+            &[("AgentDrafter", "build; rows_enc=; set=..")],
+            &[("AgentDrafter", "build; rows_enc=r%; set=..")],
+            &[("AgentDrafter", "build; rows_enc=r%3; set=..")],
+            &[("AgentDrafter", "build; rows_enc=r%GG; set=..")],
+            &[("AgentDrafter", "build; rows_enc=r%FF; set=..")],
+            &[("AgentDrafter", "build; rows=r; rows=s; set=..")],
+            &[("AgentDrafter", "build; rows=r; rows_enc=s; set=..")],
+            &[("AgentDrafter", "build; rows_enc=r; rows=s; set=..")],
+            &[("AgentDrafter", "build; rows_enc=r; rows_enc=s; set=..")],
             &[("AgentDrafter", "build; rows=r.yaml")],
             &[("AgentDrafter", "build; rows=r.yaml;set=..")],
             &[("AgentDrafter", "Build")],

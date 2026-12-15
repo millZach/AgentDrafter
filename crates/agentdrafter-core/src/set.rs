@@ -308,11 +308,10 @@ fn build_sheets(
 
 /// The build mark of the DWG of the sheet `row` names, in a set whose DWGs'
 /// marks name it as `set` ([`set_in_mark`]) and whose rows files are
-/// `rows_files`. For a set of more than one rows file it names the row's
-/// own as well, relative to the set's folder, so that a render or a plot of
-/// the DWG on its own reads that file alone; not when the mark names no
-/// set, nor when the file's path holds `;`, which ends it in the mark: that
-/// DWG's set's rows files are all read, as for a set of one.
+/// `rows_files`. When the mark names a set with more than one rows file,
+/// it also names the row's own file relative to the set's folder, so that
+/// a render or a plot of the DWG on its own reads that file alone. The
+/// mark's writer handles paths containing `;`.
 pub(crate) fn sheet_mark(
     set: Option<&str>,
     set_id: Option<&str>,
@@ -320,7 +319,7 @@ pub(crate) fn sheet_mark(
     row: &Row,
 ) -> BuildMark {
     let written = &rows_files[row.file_index].written;
-    let named = set.is_some() && rows_files.len() > 1 && !written.contains(';');
+    let named = set.is_some() && rows_files.len() > 1;
     let sheet = (set.is_some() || set_id.is_some()) && !row.sheet.contains(';');
     BuildMark {
         set: set.map(str::to_owned),
