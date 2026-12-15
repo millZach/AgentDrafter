@@ -292,6 +292,55 @@ fn every_crossing_query_snap_finds_the_display_list_lists_however_it_is_dotted()
 }
 
 #[test]
+fn parallel_diagonals_only_cross_the_upright_as_query_snap_finds_them() {
+    let source = scratch("parallel").join("sheet.yaml");
+    let mut sheet = String::from("units: mm\nobjects:\n");
+    for i in 0..32 {
+        sheet.push_str(&format!(
+            "  - line: {{id: diagonal-{i}, from: [0, {i}, 0], to: [80, {}, 0]}}\n",
+            i + 60
+        ));
+    }
+    sheet.push_str("  - line: {id: upright, from: [40, 0, 0], to: [40, 100, 0]}\n");
+    std::fs::write(&source, sheet).unwrap();
+    let report = with_snaps(&source, None);
+    let upright = place_of(&report, "upright");
+    let mut expected = Vec::new();
+    for i in 0..32 {
+        let answer = query_with(
+            &QueryRequest {
+                source: source.clone(),
+                sheet: None,
+                query: Query::Snap(SnapRef {
+                    id: report.objects[i].id.clone(),
+                    snap: Some(SnapKind::Intersection),
+                    with: Some(ObjectRef {
+                        id: report.objects[upright].id.clone(),
+                        name: None,
+                    }),
+                    ..SnapRef::default()
+                }),
+            },
+            &settings(),
+        )
+        .unwrap();
+        let Answer::Snap { points, .. } = answer.answer else {
+            panic!("not a snap");
+        };
+        assert_eq!(points.len(), 1);
+        expected.push((i, Some(upright), points[0].which.clone(), points[0].at));
+    }
+    let listed: Vec<_> = report
+        .snaps
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.snap == SnapKind::Intersection)
+        .map(|s| (s.object, s.with, s.which, s.at))
+        .collect();
+    assert_eq!(listed, expected);
+}
+
+#[test]
 fn the_nearest_snap_finds_the_edge_of_a_polyline_with_width_not_a_hatch() {
     let dir = scratch("wide");
     let source = dir.join("dotted.yaml");

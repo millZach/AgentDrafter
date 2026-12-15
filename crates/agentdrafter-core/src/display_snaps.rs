@@ -14,16 +14,16 @@
 //! An intersection is listed once, under the earlier of its two objects,
 //! `with` the later, named as `query snap --with` names it: its place in
 //! the order the two cross along the first, when they cross more than once,
-//! counted over all the first's geometry, as `query snap` counts it. Only
-//! pairs whose geometry's boxes overlap are looked at, the geometry as it
-//! is and not as a linetype dots it, found through a grid so a sheet of
-//! many objects is not every pair.
+//! counted over all the first's geometry, as `query snap` counts it.
+//! A slab search looks for pairs of drawn parts that may meet, along
+//! the actual segments even where a linetype dots them.
 
 use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::draw::{DisplayList, Item, Shape};
+use crate::geometry::curve::Curve;
 use crate::geometry::snap::{intersections_drawn, own_points};
 use crate::geometry::{Part, Reader, SnapKind};
 use crate::model::{Object, Point3, Sheet};
@@ -92,23 +92,29 @@ pub(crate) fn snaps_of(sheet: &Sheet, fonts: &SheetFonts, list: &DisplayList) ->
             });
         }
     }
-    // Each object's curves, and the box round those the page draws, once.
-    let shapes: Vec<(usize, Vec<Part>, Box2)> = drawn
-        .iter()
-        .filter_map(|&i| {
-            let parts = reader.parts(sheet.objects.get(i)?);
-            let bounds = box_of(parts.iter().filter(|part| shown(i, Some(&part.path))))?;
-            Some((i, parts, bounds))
-        })
-        .collect();
-    let boxes: Vec<Box2> = shapes.iter().map(|(_, _, b)| *b).collect();
-    // Each pair is looked at as the grid finds it, and only the crossings
-    // kept, so a sheet of many boxes that overlap but never cross holds
-    // no list of its pairs; they are put in order at the end.
-    let mut crossings: Vec<(usize, usize, Vec<DisplaySnap>)> = Vec::new();
-    overlapping(&boxes, &mut |k, l| {
-        let (i, parts, _) = &shapes[k];
-        let (j, others, _) = &shapes[l];
+    // Index only drawn parts. Keep all parts for the crossing itself,
+    // including the hidden ones that count towards its number.
+    let mut shapes = Vec::new();
+    let mut bands = Vec::new();
+    let mut starts = vec![0];
+    for &i in &drawn {
+        let Some(object) = sheet.objects.get(i) else {
+            continue;
+        };
+        let parts = reader.parts(object);
+        let visible = parts.iter().filter(|part| shown(i, Some(&part.path)));
+        if let Some(bounds) = index_parts(shapes.len(), visible, &mut bands) {
+            starts.push(bands.len());
+            shapes.push((i, parts, bounds));
+        }
+    }
+    let mut crossings = Vec::new();
+    candidates(&bands, &starts, |k, l| {
+        let (i, parts, a) = &shapes[k];
+        let (j, others, b) = &shapes[l];
+        if !overlap(a, b) {
+            return;
+        }
         let found = drawn_crossings(*i, parts, *j, others, &shown);
         if !found.is_empty() {
             crossings.push((k, l, found));
@@ -202,12 +208,18 @@ fn chain_of(path: &str) -> Vec<usize> {
 /// A box on the paper: its least and its greatest corner.
 type Box2 = ([f64; 2], [f64; 2]);
 
-/// The box round `parts`' curves, as they are and not as a linetype dots
-/// them, a little wider so a crossing on its edge is in it; none for none.
-fn box_of<'a>(parts: impl Iterator<Item = &'a Part>) -> Option<Box2> {
+/// Index the parts the page draws, retaining the original padded XY box
+/// of the whole object. It still gates the display list: the broader
+/// tolerance used in the search (which includes Z) must not add snaps.
+fn index_parts<'a>(
+    shape: usize,
+    parts: impl Iterator<Item = &'a Part>,
+    bands: &mut Vec<Band>,
+) -> Option<Box2> {
     let mut out: Option<Box2> = None;
     for part in parts {
         let (low, high) = part.curve.extents();
+        bands.push(Band::of(shape, &part.curve, low, high));
         let (min, max) = out.get_or_insert(([low[0], low[1]], [high[0], high[1]]));
         for axis in 0..2 {
             min[axis] = min[axis].min(low[axis]);
@@ -226,85 +238,217 @@ fn overlap(a: &Box2, b: &Box2) -> bool {
     a.0[0] <= b.1[0] && b.0[0] <= a.1[0] && a.0[1] <= b.1[1] && b.0[1] <= a.1[1]
 }
 
-/// The most cells of the grid a box is put in; a box covering more is
-/// looked at against every box.
-const MOST_CELLS: usize = 64;
+/// Over an interval in x a straight segment stays in a narrow band about
+/// a straight line. A curve (or a segment seen end on) uses its whole box
+/// as a horizontal band. Both can be searched in the same staircases.
+#[derive(Clone, Copy)]
+struct Band {
+    shape: usize,
+    x: [f64; 2],
+    y: [f64; 2],
+    margin: f64,
+}
 
-/// The most cells of the grid along a side.
-const MOST_SIDE: f64 = 1_048_576.0;
-
-/// Each pair of `boxes` that overlap, by their places, the earlier first,
-/// given to `found` as it is found, in no set order. Each box is put in the cells it covers of a grid whose cells
-/// are as wide and as tall as a box's middling width and height, so most
-/// boxes cover a cell or two, however long and thin they are, and a pair is
-/// looked at in the one cell the lower left corner of their overlap is in,
-/// so it is found once. A box that covers many cells, a border's, is looked
-/// at against every box instead. Only the cells a box is in are held.
-fn overlapping(boxes: &[Box2], found: &mut dyn FnMut(usize, usize)) {
-    let Some(all) = boxes.iter().copied().reduce(|a, b| {
-        (
-            [a.0[0].min(b.0[0]), a.0[1].min(b.0[1])],
-            [a.1[0].max(b.1[0]), a.1[1].max(b.1[1])],
-        )
-    }) else {
-        return;
-    };
-    // The cells: a box's middling size along each axis, but no smaller than
-    // a share of the whole, so boxes of no width, upright lines, still
-    // spread over the grid, and never more than MOST_SIDE along a side.
-    let side = (boxes.len() as f64).sqrt().ceil().max(1.0);
-    let size = [0, 1].map(|axis| {
-        let mut spans: Vec<f64> = boxes.iter().map(|b| b.1[axis] - b.0[axis]).collect();
-        let middle = spans.len() / 2;
-        let (_, middling, _) = spans.select_nth_unstable_by(middle, f64::total_cmp);
-        let whole = all.1[axis] - all.0[axis];
-        middling
-            .max(whole / (64.0 * side))
-            .max(whole / MOST_SIDE)
-            .max(f64::MIN_POSITIVE)
-    });
-    let cells =
-        [0, 1].map(|axis| ((all.1[axis] - all.0[axis]) / size[axis]).ceil().max(1.0) as usize);
-    let cell = |p: [f64; 2]| {
-        let at =
-            |axis: usize| (((p[axis] - all.0[axis]) / size[axis]) as usize).min(cells[axis] - 1);
-        (at(0), at(1))
-    };
-    let mut grid: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-    let mut large = Vec::new();
-    for (k, b) in boxes.iter().enumerate() {
-        let ((x0, y0), (x1, y1)) = (cell(b.0), cell(b.1));
-        if (x1 - x0 + 1).saturating_mul(y1 - y0 + 1) > MOST_CELLS {
-            large.push(k);
-            continue;
-        }
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                grid.entry((x, y)).or_default().push(k);
+impl Band {
+    fn of(shape: usize, curve: &Curve, low: [f64; 3], high: [f64; 3]) -> Self {
+        // Include Z as scale_of does. Allow for meetings' perpendicular
+        // tolerance, holds' 1e-9 of the segment past an end (at most twice
+        // the scale in either coordinate), and rounding.
+        let size = low.iter().chain(&high).fold(1.0_f64, |s, c| s.max(c.abs()));
+        let pad = 4e-9 * (1.0 + size);
+        let x = [low[0] - pad, high[0] + pad];
+        match curve {
+            Curve::Segment { a, b } if high[0] - low[0] > 2.0 * pad => {
+                let y = if a[0] <= b[0] {
+                    [a[1], b[1]]
+                } else {
+                    [b[1], a[1]]
+                };
+                // Stretch the centre line to the padded x span. Its ends
+                // move by pad, and a nearby point can be another pad away
+                // horizontally. Convert both to height using the *stretched*
+                // slope. For a span narrower than the padding, including
+                // vertical lines, the plain box is already tight enough.
+                let fraction = 2.0 * pad / (x[1] - x[0]);
+                Self {
+                    shape,
+                    x,
+                    y,
+                    margin: pad + (y[1] - y[0]).abs() * fraction,
+                }
             }
-        }
-    }
-    for (&here, held) in &grid {
-        for (n, &a) in held.iter().enumerate() {
-            for &b in &held[n + 1..] {
-                let (p, q) = (&boxes[a], &boxes[b]);
-                if overlap(p, q) && cell([p.0[0].max(q.0[0]), p.0[1].max(q.0[1])]) == here {
-                    found(a.min(b), a.max(b));
+            _ => {
+                let half = (high[1] - low[1]) * 0.5;
+                Self {
+                    shape,
+                    x,
+                    y: [low[1] + half; 2],
+                    margin: half + pad,
                 }
             }
         }
     }
-    let is_large: BTreeSet<usize> = large.iter().copied().collect();
-    for &a in &large {
-        for b in 0..boxes.len() {
-            // Two large boxes are looked at once, from the earlier.
-            if b == a || (is_large.contains(&b) && b < a) {
-                continue;
+
+    fn heights(&self, x: [f64; 2]) -> [f64; 2] {
+        if self.y[0] == self.y[1] {
+            return self.y;
+        }
+        x.map(|at| {
+            self.y[0] + (self.y[1] - self.y[0]) * ((at - self.x[0]) / (self.x[1] - self.x[0]))
+        })
+    }
+
+    fn covers(&self, x: [f64; 2]) -> bool {
+        self.x[0] <= x[0] && self.x[1] >= x[1]
+    }
+
+    fn clip(&self, x: [f64; 2]) -> Option<[f64; 2]> {
+        let span = [self.x[0].max(x[0]), self.x[1].min(x[1])];
+        (span[0] <= span[1]).then_some(span)
+    }
+
+    /// Linear differences have their extrema at the ends. All of one
+    /// band is below the other iff it is below at both ends.
+    fn below(&self, other: &Self, x: [f64; 2]) -> bool {
+        let [a, b] = self.heights(x);
+        let [c, d] = other.heights(x);
+        let gap = self.margin + other.margin;
+        a + gap < c && b + gap < d
+    }
+}
+
+/// A balanced tree over the distinct ends of the bands. Store a band in
+/// the highest slabs it spans, O(log n) places. Search down the same
+/// paths: wherever two bands meet, at the first slab either spans, the
+/// other is still searching. No list of box-overlapping pairs is built.
+struct Slab {
+    x: [f64; 2],
+    stairs: Vec<Vec<usize>>,
+    children: Option<Box<[Slab; 2]>>,
+}
+
+impl Slab {
+    fn build(ends: &[f64], bands: &[Band], mut here: Vec<usize>) -> Self {
+        let x = [ends[0], ends[ends.len() - 1]];
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let middle = ends.len() / 2;
+        let split = ends[middle];
+        here.retain(|&i| {
+            let b = &bands[i];
+            if b.covers(x) {
+                return true;
             }
-            if overlap(&boxes[a], &boxes[b]) {
-                found(a.min(b), a.max(b));
+            if b.x[0] < split {
+                left.push(i);
+            }
+            if b.x[1] > split {
+                right.push(i);
+            }
+            false
+        });
+        let children = (!left.is_empty() || !right.is_empty()).then(|| {
+            Box::new([
+                Self::build(&ends[..=middle], bands, left),
+                Self::build(&ends[middle..], bands, right),
+            ])
+        });
+        // Each staircase has the same bottom-to-top order throughout
+        // the slab. Parallel diagonals need just one, however much their
+        // boxes overlap. Set aside out-of-order bands for the next.
+        here.sort_unstable_by(|&i, &j| {
+            let a = bands[i].heights(x);
+            let b = bands[j].heights(x);
+            a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1]))
+        });
+        let mut stairs = Vec::new();
+        while !here.is_empty() {
+            let mut stair: Vec<usize> = Vec::new();
+            here.retain(|&i| {
+                if let Some(&last) = stair.last() {
+                    if !bands[last].below(&bands[i], x) {
+                        return true;
+                    }
+                }
+                stair.push(i);
+                false
+            });
+            stairs.push(stair);
+        }
+        Self {
+            x,
+            stairs,
+            children,
+        }
+    }
+
+    fn search(&self, bands: &[Band], q: &Band, found: &mut impl FnMut(usize)) {
+        let Some(x) = q.clip(self.x) else { return };
+        for stair in &self.stairs {
+            let first = stair.partition_point(|&i| bands[i].below(q, x));
+            for &i in &stair[first..] {
+                if q.below(&bands[i], x) {
+                    break;
+                }
+                found(bands[i].shape);
             }
         }
+        if !q.covers(self.x) {
+            if let Some(children) = &self.children {
+                for child in children.iter() {
+                    child.search(bands, q, found);
+                }
+            }
+        }
+    }
+
+    /// Would a search from q have found t? Follow just their shared
+    /// path(s), stopping as soon as either spans a slab, as search does.
+    fn finds(&self, q: &Band, t: &Band) -> bool {
+        let Some(x) = q.clip(self.x).and_then(|x| t.clip(x)) else {
+            return false;
+        };
+        if t.covers(self.x) {
+            return !q.below(t, x) && !t.below(q, x);
+        }
+        !q.covers(self.x)
+            && self
+                .children
+                .as_ref()
+                .is_some_and(|children| children.iter().any(|child| child.finds(q, t)))
+    }
+}
+
+/// Visit each candidate pair of objects once, earlier first. A single
+/// row of marks handles repeated hits from multiple slabs or parts. For
+/// hits on earlier objects, check the reverse search directly instead
+/// of retaining all previous pairs, even on a dense sheet.
+fn candidates(bands: &[Band], starts: &[usize], mut found: impl FnMut(usize, usize)) {
+    if starts.len() < 3 {
+        return;
+    }
+    let mut ends: Vec<_> = bands.iter().flat_map(|b| b.x).collect();
+    ends.sort_unstable_by(f64::total_cmp);
+    ends.dedup();
+    let tree = Slab::build(&ends, bands, (0..bands.len()).collect());
+    let mut seen = vec![usize::MAX; starts.len() - 1];
+    let parts = |k: usize| &bands[starts[k]..starts[k + 1]];
+    for q in bands {
+        let k = q.shape;
+        tree.search(bands, q, &mut |l| {
+            if k == l || seen[l] == k {
+                return;
+            }
+            seen[l] = k;
+            if k < l {
+                found(k, l);
+            } else if !parts(l)
+                .iter()
+                .any(|a| parts(k).iter().any(|b| tree.finds(a, b)))
+            {
+                found(l, k);
+            }
+        });
     }
 }
 
@@ -312,10 +456,20 @@ fn overlapping(boxes: &[Box2], found: &mut dyn FnMut(usize, usize)) {
 mod tests {
     use super::*;
 
-    /// The pairs `overlapping` finds, in order.
     fn pairs_of(boxes: &[Box2]) -> Vec<(usize, usize)> {
+        let bands: Vec<_> = boxes
+            .iter()
+            .enumerate()
+            .map(|(shape, (a, b))| Band {
+                shape,
+                x: [a[0], b[0]],
+                y: [(a[1] + b[1]) * 0.5; 2],
+                margin: (b[1] - a[1]) * 0.5,
+            })
+            .collect();
+        let starts: Vec<_> = (0..=bands.len()).collect();
         let mut pairs = Vec::new();
-        overlapping(boxes, &mut |a, b| pairs.push((a, b)));
+        candidates(&bands, &starts, |a, b| pairs.push((a, b)));
         pairs.sort_unstable();
         pairs
     }
@@ -325,9 +479,9 @@ mod tests {
     }
 
     #[test]
-    fn the_grid_finds_every_overlapping_pair_once() {
+    fn the_slabs_find_every_overlapping_pair_once() {
         // Small boxes in a row, one overlapping the first, two long ones
-        // across many cells, and one touching another only at an edge.
+        // across many slabs, and one touching another only at an edge.
         let mut boxes: Vec<Box2> = (0..200)
             .map(|i| square(i as f64 * 10.0, 0.0, 4.0))
             .collect();
@@ -375,6 +529,147 @@ mod tests {
         }
         assert_eq!(found, every);
         assert!(found.contains(&(10, 300)) && found.contains(&(20, 304)));
+    }
+
+    fn line(a: [f64; 3], b: [f64; 3]) -> Curve {
+        Curve::Segment { a, b }
+    }
+
+    /// Test the search separately from sheet parsing. Keep the candidates,
+    /// including any which do not turn out to cross, to check uniqueness
+    /// and the amount of work left for drawn_crossings.
+    fn indexed(shapes: &[Vec<Part>]) -> Vec<(usize, usize)> {
+        let mut bands = Vec::new();
+        let mut starts = vec![0];
+        for (k, parts) in shapes.iter().enumerate() {
+            index_parts(k, parts.iter(), &mut bands).unwrap();
+            starts.push(bands.len());
+        }
+        let mut pairs = Vec::new();
+        candidates(&bands, &starts, |i, j| {
+            assert!(i < j);
+            pairs.push((i, j));
+        });
+        pairs.sort_unstable();
+        assert!(pairs.windows(2).all(|p| p[0] != p[1]));
+        pairs
+    }
+
+    fn part(curve: Curve) -> Part {
+        Part {
+            curve,
+            path: String::new(),
+            blocks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_search_gives_the_same_crossings_as_every_pair() {
+        use crate::geometry::curve::BSpline;
+        use std::f64::consts::{PI, TAU};
+
+        let mut seed = 165_u32;
+        let mut random = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            f64::from(seed % 101) - 50.0
+        };
+        for origin in [0.0, 1e9] {
+            let p = |x, y| [origin + x, origin + y, 0.0];
+            let gap = 0.5e-9 * (origin + 40.0);
+            let mut shapes: Vec<_> = [
+                line(p(-40.0, 0.0), p(-gap, 0.0)),
+                line(p(0.0, -40.0), p(0.0, 40.0)),
+                line(p(40.0, 0.0), p(-30.0, 0.0)),
+                line(p(30.0, 30.0), p(-30.0, -30.0)),
+                line(p(0.00001, 40.0), p(0.0, -40.0)),
+                line([origin, origin, -1.0], [origin, origin, 1.0]),
+                line(p(0.0, 0.0), p(0.0, 0.0)),
+                line([origin, origin, 10.0], [origin + 20.0, origin, 10.0]),
+                Curve::Arc {
+                    center: p(0.0, 0.0),
+                    radius: 20.0,
+                    start: 0.0,
+                    sweep: TAU,
+                },
+                Curve::Arc {
+                    center: p(10.0, 0.0),
+                    radius: 16.0,
+                    start: 0.5,
+                    sweep: PI,
+                },
+                Curve::Ellipse {
+                    center: p(-5.0, 6.0),
+                    major: [12.0, 16.0],
+                    minor: [-8.0, 6.0],
+                    start: 0.0,
+                    sweep: TAU,
+                },
+                Curve::Spline(BSpline::new(
+                    2,
+                    vec![p(-20.0, -10.0), p(0.0, 35.0), p(10.0, -10.0)],
+                    vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                )),
+            ]
+            .into_iter()
+            .map(|c| vec![part(c)])
+            .collect();
+            for n in 0..60 {
+                let mut last = p(random(), random());
+                let mut parts = Vec::new();
+                for _ in 0..if n % 5 == 0 { 6 } else { 1 } {
+                    let next = p(random(), random());
+                    parts.push(part(line(last, next)));
+                    last = next;
+                }
+                shapes.push(parts);
+            }
+            let cross = |(i, j): (usize, usize)| {
+                drawn_crossings(i, &shapes[i], j, &shapes[j], &|_, _| true)
+            };
+            assert_eq!(cross((0, 1)).len(), 1, "endpoint within tolerance");
+            let all = (0..shapes.len()).flat_map(|i| (i + 1..shapes.len()).map(move |j| (i, j)));
+            let expected: Vec<_> = all.flat_map(cross).collect();
+            let found: Vec<_> = indexed(&shapes).into_iter().flat_map(cross).collect();
+            assert_eq!(found, expected);
+        }
+    }
+
+    #[test]
+    fn parallel_diagonals_only_test_the_lines_across_them() {
+        const N: usize = 2048;
+        for (run, rise) in [
+            (4096.0, 4096.0),
+            (4096.0, 4096.0 * 37_f64.to_radians().tan()),
+            (4096000.0, -4096.0),
+        ] {
+            // Swap axes in the last case for nearly vertical lines.
+            let p = |x, y| {
+                if rise < 0.0 {
+                    [y, x, 0.0]
+                } else {
+                    [x, y, 0.0]
+                }
+            };
+            let mut shapes: Vec<_> = (0..N)
+                .map(|i| {
+                    let y = i as f64;
+                    vec![part(line(p(0.0, y), p(run, y + rise)))]
+                })
+                .collect();
+            assert!(indexed(&shapes).is_empty());
+            for x in [run / 4.0, 3.0 * run / 4.0] {
+                shapes.push(vec![part(line(p(x, -4100.0), p(x, 6200.0)))]);
+            }
+            let pairs = indexed(&shapes);
+            assert_eq!(pairs.len(), 2 * N);
+            for (i, j) in pairs {
+                assert!(i < N && j >= N);
+                assert_eq!(
+                    drawn_crossings(i, &shapes[i], j, &shapes[j], &|_, _| true).len(),
+                    1
+                );
+            }
+        }
     }
 
     #[test]
