@@ -3925,10 +3925,22 @@ impl RecordFile {
                 return Err(self.cannot_write("an object shares its line with another"));
             }
             column.get_or_insert(dash - start);
-            ranges.push((start, line_end(&self.text, item_source.end)));
+            ranges.push((
+                start,
+                item_source.start,
+                line_end(&self.text, item_source.end),
+            ));
         }
         let column = column.unwrap_or(key_column + 2);
-        let item_text = |node: &Node| {
+        let item_text = |node: &Node, origin: Option<usize>| {
+            // Keep the dash and everything up to the mapping, including
+            // comments between them, even when the object itself changes.
+            if let Some(i) = origin {
+                let (start, mapping, _) = ranges[i];
+                let prefix = &self.text[start..mapping];
+                let indent = mapping - line_start(&self.text, mapping);
+                return format!("{prefix}{}{nl}", emitter.item(node, indent));
+            }
             format!(
                 "{}- {}{nl}",
                 " ".repeat(column),
@@ -3955,14 +3967,14 @@ impl RecordFile {
         }
         if reordered && !ranges.is_empty() {
             let span_start = ranges.first().unwrap().0;
-            let span_end = ranges.last().unwrap().1;
+            let span_end = ranges.last().unwrap().2;
             let trailing_nl = span_end < self.text.len() || self.text.ends_with('\n');
             let mut out = String::new();
             for (idx, (node, item)) in items.iter().zip(&state.items).enumerate() {
                 let is_last = idx + 1 == items.len();
                 let chunk = match item.origin {
                     Some(origin) if !item.edited => {
-                        let (s, e) = ranges[origin];
+                        let (s, _, e) = ranges[origin];
                         let raw = &self.text[s..e];
                         if raw.ends_with('\n') {
                             raw.to_owned()
@@ -3970,7 +3982,7 @@ impl RecordFile {
                             format!("{raw}{nl}")
                         }
                     }
-                    _ => item_text(node),
+                    _ => item_text(node, item.origin),
                 };
                 if is_last && !trailing_nl {
                     out.push_str(chunk.strip_suffix(nl).unwrap_or(&chunk));
@@ -3986,8 +3998,8 @@ impl RecordFile {
             if let Some(origin) = item.origin {
                 kept[origin] = true;
                 if item.edited {
-                    let (start, end) = ranges[origin];
-                    let mut with = item_text(node);
+                    let (start, _, end) = ranges[origin];
+                    let mut with = item_text(node, item.origin);
                     if end == self.text.len() && !self.text.ends_with('\n') {
                         with.truncate(with.len() - nl.len());
                     }
@@ -3997,7 +4009,7 @@ impl RecordFile {
         }
         for (origin, kept) in kept.iter().enumerate() {
             if !kept {
-                let (start, end) = ranges[origin];
+                let (start, _, end) = ranges[origin];
                 splices.push((start, end, String::new()));
             }
         }
@@ -4005,10 +4017,10 @@ impl RecordFile {
             .iter()
             .zip(&state.items)
             .filter(|(_, item)| item.origin.is_none())
-            .map(|(node, _)| item_text(node))
+            .map(|(node, _)| item_text(node, None))
             .collect();
         if !added.is_empty() {
-            let at = ranges.last().map_or(source.end, |r| r.1);
+            let at = ranges.last().map_or(source.end, |r| r.2);
             let mut with = String::new();
             if at == self.text.len() && !self.text.ends_with('\n') {
                 with.push_str(nl);
@@ -4234,21 +4246,42 @@ fn line_end(text: &str, at: usize) -> usize {
     text[at..].find('\n').map_or(text.len(), |i| at + i + 1)
 }
 
-/// The `-` of the list item that starts at `start`: the first character
-/// before it that is not a space or a line break.
+/// The `-` introducing an item, on the mapping's line or separated from
+/// it by blank lines and comments. A dash in a comment never starts an item.
 fn dash_before(text: &str, start: usize) -> Option<usize> {
-    let before = text[..start].trim_end_matches([' ', '\t', '\n', '\r']);
-    before.ends_with('-').then(|| before.len() - 1)
+    let mut at = line_start(text, start);
+    let before = text[at..start].trim_end_matches([' ', '\t']);
+    if !before.is_empty() {
+        return before.strip_suffix('-').map(|prefix| at + prefix.len());
+    }
+    while at > 0 {
+        let end = at - 1;
+        at = line_start(text, end);
+        let line = &text[at..end];
+        let comment = line
+            .match_indices('#')
+            .find(|&(i, _)| i == 0 || line[..i].ends_with([' ', '\t']))
+            .map_or(line.len(), |(i, _)| i);
+        let code = line[..comment].trim_end_matches([' ', '\t', '\r']);
+        if !code.is_empty() {
+            return (code.trim_start_matches([' ', '\t']) == "-").then_some(at + code.len() - 1);
+        }
+    }
+    None
 }
 
-/// Where the value of the key that ends at `key_end` starts: after its `:`
-/// and any spaces, such as at a block scalar's `|`.
+/// The block scalar's `|` or `>`, past any comments after the key's `:`.
 fn value_start(text: &str, key_end: usize) -> Option<usize> {
-    let rest = &text[key_end..];
-    let after_spaces = rest.trim_start_matches([' ', '\t']);
-    let after_colon = after_spaces.strip_prefix(':')?;
-    let value = after_colon.trim_start_matches([' ', '\t']);
-    Some(text.len() - value.len())
+    let mut rest = text[key_end..]
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix(':')?;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+        if !rest.starts_with('#') {
+            return Some(text.len() - rest.len());
+        }
+        rest = rest.split_once('\n')?.1;
+    }
 }
 
 /// The value of `key` in the mapping `node`.

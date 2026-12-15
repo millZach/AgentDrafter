@@ -433,22 +433,36 @@ impl<'a> Attempt<'a> {
         (&mut self.rows[row.file_index], ObjectList::Row(row.index))
     }
 
-    /// The set's rows as the records stand now: each rows file's edited
-    /// text, or its text as it was.
-    fn rows_now(&self) -> Result<Vec<Row>, Error> {
-        let files = self
-            .files
-            .rows_files
-            .iter()
-            .zip(&self.rows)
-            .map(|(file, record)| {
-                Ok(RowsFile {
-                    text: record.new_text()?.unwrap_or_else(|| file.text.clone()),
-                    ..file.clone()
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        rows_of(&files)
+    /// Read back just this rows file. With no edits, new_text returns
+    /// None and the rows loaded with the set are still current.
+    fn rewritten_rows(&self, f: usize) -> Result<Option<(RowsFile, Vec<Row>)>, Error> {
+        let Some(text) = self.rows[f].new_text()? else {
+            return Ok(None);
+        };
+        let original = &self.files.rows_files[f];
+        let file = RowsFile {
+            written: original.written.clone(),
+            path: original.path.clone(),
+            text,
+        };
+        let mut rows = rows_of(std::slice::from_ref(&file))?;
+        for row in &mut rows {
+            row.file_index = f;
+        }
+        Ok(Some((file, rows)))
+    }
+
+    /// Edits change a row's contents, never its place in its file.
+    fn row_now(&self, k: usize) -> Result<Row, Error> {
+        let row = &self.files.rows[k];
+        match self.rewritten_rows(row.file_index)? {
+            Some((_, mut rows)) => Ok(rows.swap_remove(row.index)),
+            None => Ok(row.clone()),
+        }
+    }
+
+    fn sheet_now(&self, k: usize) -> Result<SheetRecord, Error> {
+        sheet_record(self, &self.row_now(k)?, k)
     }
 
     /// The objects on sheet `k`: its template's, then its row's own, each
@@ -730,7 +744,7 @@ pub(super) fn apply(
     let mut failed: BTreeMap<usize, Error> = BTreeMap::new();
     let mut notices: BTreeMap<usize, Vec<Notice>> = BTreeMap::new();
     let mut touched: BTreeSet<usize> = fixes.iter().copied().collect();
-    let (attempt, mut prepared) = loop {
+    let (attempt, mut prepared, rewritten) = loop {
         let mut at = Attempt::new(&files)?;
         for op in ops.iter().filter(|op| included[op.index]) {
             let applied = apply_op(&mut at, op, settings);
@@ -755,16 +769,24 @@ pub(super) fn apply(
         }
 
         let mut prepared: BTreeMap<usize, PreparedSheet> = BTreeMap::new();
-        let rows = at.rows_now();
+        // Rewrite each file once per attempt. A refusal belongs to the
+        // touched sheets in that file, even if other files can be written.
+        let rewritten: Vec<_> = (0..at.rows.len()).map(|f| at.rewritten_rows(f)).collect();
         for &k in &touched {
             if failed.contains_key(&k) {
                 continue;
             }
+            let original = &files.rows[k];
+            let row = match &rewritten[original.file_index] {
+                Ok(Some((_, rows))) => &rows[original.index],
+                Ok(None) => original,
+                Err(e) => {
+                    failed.insert(k, e.clone());
+                    continue;
+                }
+            };
             let mut found = Vec::new();
-            let outcome = rows
-                .as_ref()
-                .map_err(|e| (e.clone(), None))
-                .and_then(|rows| validate(&mut at, rows, k, settings, &mut found));
+            let outcome = validate(&at, row, k, settings, &mut found);
             notices.insert(k, found);
             match outcome {
                 Ok(sheet) => {
@@ -810,7 +832,7 @@ pub(super) fn apply(
             for k in failed.keys() {
                 prepared.remove(k);
             }
-            break (at, prepared);
+            break (at, prepared, rewritten);
         }
     };
 
@@ -861,9 +883,10 @@ pub(super) fn apply(
     // What would be written.
     let mut records: Vec<(PathBuf, String)> = Vec::new();
     if !landed.is_empty() {
-        for (file, record) in files.rows_files.iter().zip(&attempt.rows) {
-            if let Some(text) = record.new_text()? {
-                records.push((file.path.clone(), text));
+        // Write the exact text validated in the last attempt.
+        for result in rewritten {
+            if let Some((file, _)) = result? {
+                records.push((file.path, file.text));
             }
         }
         for (t, file) in attempt.templates.iter().enumerate() {
@@ -6712,11 +6735,7 @@ fn apply_dimension_from(
         return refusal;
     }
     // The dimension it is added from, as the sheet it is on stands now.
-    let rows = match at.rows_now() {
-        Ok(rows) => rows,
-        Err(e) => return fail(reach, e),
-    };
-    let record = match sheet_record(at, &rows, found.row, &mut Vec::new()) {
+    let record = match at.sheet_now(found.row) {
         Ok(record) => record,
         Err(e) => return fail(reach, e),
     };
@@ -7058,26 +7077,24 @@ fn resolved_for(
         Object::Table(_) => t.mirrors() || scaled,
         _ => false,
     };
-    let rows = at.rows_now()?;
+    let row = at.row_now(k)?;
     let mut sheet: Option<SheetRecord> = None;
     for (i, (f, _)) in found.iter().enumerate() {
         if !needed[i] {
             continue;
         }
         if sheet.is_none() {
-            sheet = Some(
-                sheet_record(at, &rows, k, &mut Vec::new()).map_err(|e| Error {
-                    message: format!(
-                        "operation {} (`{}`): sheet `{}` cannot be read to work out what its \
+            sheet = Some(sheet_record(at, &row, k).map_err(|e| Error {
+                message: format!(
+                    "operation {} (`{}`): sheet `{}` cannot be read to work out what its \
                      objects draw with: {}",
-                        op.index,
-                        op.spec.name,
-                        at.files.name(k),
-                        e.message
-                    ),
-                    ..e
-                })?,
-            );
+                    op.index,
+                    op.spec.name,
+                    at.files.name(k),
+                    e.message
+                ),
+                ..e
+            })?);
         }
         let record = sheet.as_ref().expect("read above");
         let Some(place) = model_index(record, f) else {
@@ -7921,8 +7938,8 @@ fn sheet_geometry(
     k: usize,
     settings: &Settings,
 ) -> Result<(SheetRecord, SheetFonts), Error> {
-    let rows = at.rows_now()?;
-    let record = sheet_record(at, &rows, k, &mut Vec::new()).map_err(|e| Error {
+    let row = at.row_now(k)?;
+    let record = sheet_record(at, &row, k).map_err(|e| Error {
         message: format!(
             "operation {} (`{}`): sheet `{}` cannot be read to work out where the copies go: {}",
             op.index,
@@ -8622,15 +8639,11 @@ fn apply_replace_text(
     };
     let target_sheets = batch_target_sheets(files, sheets);
     let target_set: BTreeSet<usize> = target_sheets.iter().copied().collect();
-    let rows_now = match at.rows_now() {
-        Ok(r) => r,
-        Err(e) => return fail(target_sheets, e),
-    };
     // Snapshot every targeted sheet before mutating so shared row values and
     // shared template literals are read consistently and never double-replaced.
     let mut snapshots: Vec<BatchSnapshot> = Vec::with_capacity(target_sheets.len());
     for &k in &target_sheets {
-        let record = match sheet_record(at, &rows_now, k, &mut Vec::new()) {
+        let record = match at.sheet_now(k) {
             Ok(r) => r,
             Err(e) => return fail(vec![k], e),
         };
@@ -9059,13 +9072,9 @@ fn apply_set_attributes(
     let cap_tag = tag_in_capitals(tag);
     let target_sheets = batch_target_sheets(files, sheets);
     let target_set: BTreeSet<usize> = target_sheets.iter().copied().collect();
-    let rows_now = match at.rows_now() {
-        Ok(r) => r,
-        Err(e) => return fail(target_sheets, e),
-    };
     let mut snapshots: Vec<BatchSnapshot> = Vec::with_capacity(target_sheets.len());
     for &k in &target_sheets {
-        let record = match sheet_record(at, &rows_now, k, &mut Vec::new()) {
+        let record = match at.sheet_now(k) {
             Ok(r) => r,
             Err(e) => return fail(vec![k], e),
         };
@@ -9396,11 +9405,7 @@ fn apply_offset(
             );
         }
     }
-    let rows = match at.rows_now() {
-        Ok(rows) => rows,
-        Err(e) => return fail(reach, e),
-    };
-    let record = match sheet_record(at, &rows, found.row, &mut Vec::new()) {
+    let record = match at.sheet_now(found.row) {
         Ok(record) => record,
         Err(e) => return fail(reach, e),
     };
@@ -9705,11 +9710,7 @@ fn apply_trim(
             ),
         );
     }
-    let rows = match at.rows_now() {
-        Ok(r) => r,
-        Err(e) => return fail(reach, e),
-    };
-    let record = match sheet_record(at, &rows, found.row, &mut Vec::new()) {
+    let record = match at.sheet_now(found.row) {
         Ok(r) => r,
         Err(e) => return fail(reach, e),
     };
@@ -9875,11 +9876,7 @@ fn apply_extend(
             ),
         );
     }
-    let rows = match at.rows_now() {
-        Ok(r) => r,
-        Err(e) => return fail(reach, e),
-    };
-    let record = match sheet_record(at, &rows, found.row, &mut Vec::new()) {
+    let record = match at.sheet_now(found.row) {
         Ok(r) => r,
         Err(e) => return fail(reach, e),
     };
@@ -10028,11 +10025,7 @@ fn apply_corner(at: &mut Attempt, op: &Operation, mode: &CornerMode, kind: Corne
                     ),
                 );
             }
-            let rows = match at.rows_now() {
-                Ok(r) => r,
-                Err(e) => return fail(reach, e),
-            };
-            let record = match sheet_record(at, &rows, found.row, &mut Vec::new()) {
+            let record = match at.sheet_now(found.row) {
                 Ok(r) => r,
                 Err(e) => return fail(reach, e),
             };
@@ -10218,11 +10211,7 @@ fn apply_corner(at: &mut Attempt, op: &Operation, mode: &CornerMode, kind: Corne
                     }
                 }
             }
-            let rows = match at.rows_now() {
-                Ok(r) => r,
-                Err(e) => return fail(reach, e),
-            };
-            let record = match sheet_record(at, &rows, f1.row, &mut Vec::new()) {
+            let record = match at.sheet_now(f1.row) {
                 Ok(r) => r,
                 Err(e) => return fail(reach, e),
             };
@@ -10510,11 +10499,7 @@ fn apply_break(
         }
     };
 
-    let rows = match at.rows_now() {
-        Ok(r) => r,
-        Err(e) => return fail(reach, e),
-    };
-    let record = match sheet_record(at, &rows, found.row, &mut Vec::new()) {
+    let record = match at.sheet_now(found.row) {
         Ok(r) => r,
         Err(e) => return fail(reach, e),
     };
@@ -10741,11 +10726,7 @@ fn apply_join(
         }
     }
 
-    let rows = match at.rows_now() {
-        Ok(r) => r,
-        Err(e) => return fail(reach, e),
-    };
-    let record = match sheet_record(at, &rows, row0, &mut Vec::new()) {
+    let record = match at.sheet_now(row0) {
         Ok(r) => r,
         Err(e) => return fail(reach, e),
     };
@@ -10946,11 +10927,7 @@ fn apply_extrude(
             );
         }
     }
-    let rows = match at.rows_now() {
-        Ok(rows) => rows,
-        Err(e) => return fail(reach, e),
-    };
-    let record = match sheet_record(at, &rows, found.row, &mut Vec::new()) {
+    let record = match at.sheet_now(found.row) {
         Ok(record) => record,
         Err(e) => return fail(reach, e),
     };
@@ -11121,11 +11098,7 @@ fn apply_revolve(
             );
         }
     }
-    let rows = match at.rows_now() {
-        Ok(rows) => rows,
-        Err(e) => return fail(reach, e),
-    };
-    let record = match sheet_record(at, &rows, found.row, &mut Vec::new()) {
+    let record = match at.sheet_now(found.row) {
         Ok(record) => record,
         Err(e) => return fail(reach, e),
     };
@@ -11357,11 +11330,7 @@ fn apply_solid_boolean(
         }
     }
 
-    let rows = match at.rows_now() {
-        Ok(r) => r,
-        Err(e) => return fail(reach, e),
-    };
-    let record = match sheet_record(at, &rows, row0, &mut Vec::new()) {
+    let record = match at.sheet_now(row0) {
         Ok(r) => r,
         Err(e) => return fail(reach, e),
     };
@@ -11613,11 +11582,7 @@ fn apply_stretch(
         }
     };
 
-    let rows = match at.rows_now() {
-        Ok(r) => r,
-        Err(e) => return fail(scope_reach, e),
-    };
-    let record = match sheet_record(at, &rows, primary_row, &mut Vec::new()) {
+    let record = match at.sheet_now(primary_row) {
         Ok(r) => r,
         Err(e) => return fail(scope_reach, e),
     };
@@ -12113,11 +12078,7 @@ fn apply_explode(
     let reach: Vec<usize> = all_reach.into_iter().collect();
     let row_k = found[0].0.row;
     let sheet_name = files.name(row_k).to_owned();
-    let rows = match at.rows_now() {
-        Ok(r) => r,
-        Err(e) => return fail(reach, e),
-    };
-    let record = match sheet_record(at, &rows, row_k, &mut Vec::new()) {
+    let record = match at.sheet_now(row_k) {
         Ok(r) => r,
         Err(e) => return fail(reach, e),
     };
@@ -12802,13 +12763,13 @@ fn path_curves(
 /// Reads sheet `k` from the records in memory and builds it, adding what
 /// reading noticed to `notices`.
 fn validate(
-    at: &mut Attempt,
-    rows: &[Row],
+    at: &Attempt,
+    row: &Row,
     k: usize,
     settings: &Settings,
     notices: &mut Vec<Notice>,
 ) -> SheetResult<PreparedSheet> {
-    let record = sheet_record_with_failure(at, rows, k, notices)?;
+    let record = sheet_record_with_failure(at, row, k, notices)?;
     prepare_writable(at.files, k, &record, settings).map_err(|e| (e, None))
 }
 
@@ -12863,7 +12824,6 @@ fn clipped_keys(
     let fail =
         |code: ErrorCode, message: String| op_error(op.index, op.spec.name, code, message, "clip");
     let files = at.files;
-    let rows = at.rows_now()?;
     // The sheet the target is named on: a template's viewport is on every
     // sheet built from it, and its ID names one of them.
     let on = id.split_once(ID_SEPARATOR).map(|(sheet, _)| sheet);
@@ -12872,7 +12832,8 @@ fn clipped_keys(
         .find(|&&k| on.is_some_and(|on| files.name(k).eq_ignore_ascii_case(on)))
         .or_else(|| sheets.first())
         .ok_or_else(|| fail(ErrorCode::BadValue, format!("`{id}` is on no sheet")))?;
-    let record = sheet_record(at, &rows, k, &mut Vec::new()).map_err(|e| {
+    let row = at.row_now(k)?;
+    let record = sheet_record(at, &row, k).map_err(|e| {
         fail(
             e.code,
             format!(
@@ -12925,18 +12886,13 @@ fn clipped_keys(
     Ok(set)
 }
 
-fn sheet_record(
-    at: &Attempt,
-    rows: &[Row],
-    k: usize,
-    notices: &mut Vec<Notice>,
-) -> Result<SheetRecord, Error> {
-    sheet_record_with_failure(at, rows, k, notices).map_err(|(e, _)| e)
+fn sheet_record(at: &Attempt, row: &Row, k: usize) -> Result<SheetRecord, Error> {
+    sheet_record_with_failure(at, row, k, &mut Vec::new()).map_err(|(e, _)| e)
 }
 
 fn sheet_record_with_failure(
     at: &Attempt,
-    rows: &[Row],
+    row: &Row,
     k: usize,
     notices: &mut Vec<Notice>,
 ) -> SheetResult<SheetRecord> {
@@ -12965,14 +12921,8 @@ fn sheet_record_with_failure(
             None => {}
         }
     }
-    let (record, _) = template_in_with_failure(
-        &edited,
-        &text,
-        &template.path,
-        &rows[k],
-        files.units,
-        notices,
-    )?;
+    let (record, _) =
+        template_in_with_failure(&edited, &text, &template.path, row, files.units, notices)?;
     Ok(record)
 }
 
@@ -12995,22 +12945,20 @@ fn snapped_points(
         return Ok(Vec::new());
     }
     let files = at.files;
-    let rows = at.rows_now()?;
     let mut records: Vec<SheetRecord> = Vec::with_capacity(sheets.len());
     for &k in sheets {
-        records.push(
-            sheet_record(at, &rows, k, &mut Vec::new()).map_err(|e| Error {
-                message: format!(
-                    "operation {} (`{}`): sheet `{}` cannot be read to work out its snapped \
+        let row = at.row_now(k)?;
+        records.push(sheet_record(at, &row, k).map_err(|e| Error {
+            message: format!(
+                "operation {} (`{}`): sheet `{}` cannot be read to work out its snapped \
                      points: {}",
-                    op.index,
-                    op.spec.name,
-                    files.name(k),
-                    e.message
-                ),
-                ..e
-            })?,
-        );
+                op.index,
+                op.spec.name,
+                files.name(k),
+                e.message
+            ),
+            ..e
+        })?);
     }
     let names: Vec<&str> = sheets.iter().map(|&k| files.name(k)).collect();
     let mut out = Vec::with_capacity(snaps.len());
@@ -13393,9 +13341,8 @@ fn blame_row_values(
     if contributed.len() < 2 {
         return contributed;
     }
-    let rows = match at.rows_now() {
-        Ok(rows) => rows,
-        Err(_) => return contributed,
+    let Ok(row) = at.row_now(k) else {
+        return contributed;
     };
     let alone: Vec<usize> = contributed
         .iter()
@@ -13407,8 +13354,7 @@ fn blame_row_values(
                 .filter(|(r, _, by)| *r == k && *by == i)
                 .map(|(_, n, _)| n.clone())
                 .collect();
-            let mut tried = files.rows.clone();
-            tried[k] = files.rows[k].with_values_of(&rows[k], &names);
+            let tried = files.rows[k].with_values_of(&row, &names);
             sheet_record_with_failure(at, &tried, k, &mut Vec::new()).is_err_and(
                 |(e, isolated_place)| {
                     e.code == error.code
@@ -14219,8 +14165,8 @@ pub(super) fn walk_guide(
     let mut walked = Vec::with_capacity(steps.len());
     for (s, step) in steps.iter().enumerate() {
         let here = format!("guide.steps[{s}]");
-        let rows = at.rows_now()?;
-        let record = sheet_record(&at, &rows, k, &mut Vec::new()).map_err(|e| Error {
+        let row = at.row_now(k)?;
+        let record = sheet_record(&at, &row, k).map_err(|e| Error {
             message: format!(
                 "step {}: sheet `{name}` cannot be read to work out its points: {}",
                 s + 1,
@@ -14462,9 +14408,9 @@ fn guide_op(
     // Every sheet the operation reaches is read and prepared, as a dry run
     // builds it, so an operation that leaves a sheet unreadable or whose
     // sibling sheet's DWG cannot be written is refused as the step's.
-    let rows = at.rows_now()?;
     for &sheet_k in &applied.sheets {
-        validate(at, &rows, sheet_k, settings, &mut Vec::new()).map_err(|(e, _)| {
+        let row = at.row_now(sheet_k)?;
+        validate(at, &row, sheet_k, settings, &mut Vec::new()).map_err(|(e, _)| {
             let key = e
                 .field
                 .as_deref()
