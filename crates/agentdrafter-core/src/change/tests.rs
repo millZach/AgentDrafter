@@ -395,15 +395,11 @@ fn next_command(
     before: &BTreeMap<PathBuf, Option<Vec<u8>>>,
 ) -> (&'static str, Value) {
     let built = before.contains_key(&set.join("dwg"));
-    let commands: [(&str, Value); 8] = [
+    let commands: [(&str, Value); 7] = [
         ("journal", json!({"set": set})),
         ("query", json!({"source": set, "query": {"kind": "blocks"}})),
         ("check", json!({"source": set})),
         ("display-list", json!({"source": set})),
-        (
-            "change",
-            json!({"set": set, "change_set": add_circle("DEMO-003", "drum"), "dry_run": true}),
-        ),
         (
             "undo",
             json!({"set": set, "change_set": 1, "dry_run": true}),
@@ -631,7 +627,8 @@ fn every_command_that_reads_the_set_rolls_back_first_through_any_interface() {
     let commands: [(&str, Value); 10] = [
         (
             "change",
-            json!({"set": &set, "change_set": add_circle("DEMO-003", "drum"), "dry_run": true}),
+            // A change refused for an unknown sheet still recovers first.
+            json!({"set": &set, "change_set": add_circle("DEMO-999", "drum")}),
         ),
         ("undo", json!({"set": &set, "change_set": 1})),
         ("accept", json!({"set": &set, "dry_run": true})),
@@ -671,6 +668,27 @@ fn every_command_that_reads_the_set_rolls_back_first_through_any_interface() {
         assert_eq!(rolled.files.len(), 1, "`{name}`: the template was put back");
         assert!(outputs(snapshot(&set)) == before, "`{name}`");
     }
+}
+
+#[test]
+fn a_dry_run_of_change_leaves_an_interrupted_commit_for_the_next_writer() {
+    let set = demo_set("dry-run-pending", true);
+    assert!(stopped_at(14, || apply(&set, &template_move(), None)));
+    fs::remove_file(set.join(LOCK_FILE)).unwrap();
+    let before = snapshot(&set);
+    let pending = fs::read(set.join(JOURNAL_FILE)).unwrap();
+    let reply = command(
+        "change",
+        json!({"set": &set, "change_set": add_circle("DEMO-003", "drum"), "dry_run": true}),
+    );
+    assert_eq!(reply.error.unwrap().code, ErrorCode::RollbackFailed);
+    assert!(reply.rolled_back.is_none());
+    assert!(!set.join(LOCK_FILE).exists());
+    assert_eq!(fs::read(set.join(JOURNAL_FILE)).unwrap(), pending);
+    assert!(snapshot(&set) == before);
+    let landed = apply(&set, &add_circle("DEMO-003", "drum"), None);
+    assert!(landed.ok, "{:?}", landed.error);
+    assert_eq!(landed.rolled_back.unwrap().entry, Some(1));
 }
 
 #[test]
@@ -869,20 +887,24 @@ fn an_undo_is_worked_out_and_committed_holding_the_lock_so_no_change_set_lands_b
         !landed_between,
         "no change set lands between an undo's working out and its commit"
     );
-    // It waited for the lock, then found the undo pending, and changed
-    // nothing.
-    let refused = handle.join().unwrap();
-    assert_eq!(refused.error.unwrap().code, ErrorCode::RollbackFailed);
-    assert_eq!(fs::read(&template).unwrap(), as_first_left);
-
-    // The next command rolls the undo back, and loses nothing.
-    let reply = command("journal", json!({"set": &set}));
+    // The waiting change finds the interrupted undo under the lock, rolls
+    // it back and lands on the files the first change set left.
+    let reply = handle.join().unwrap();
+    assert!(reply.ok, "{:?}", reply.error);
     let rolled = reply.rolled_back.unwrap();
     assert_eq!(rolled.kind, Some(EntryKind::Undo));
+    assert_eq!(rolled.entry, Some(2));
     assert!(rolled.files.is_empty(), "the undo had replaced nothing");
+    assert_eq!(reply.result.unwrap().journal_entry, Some(3));
+    assert_ne!(fs::read(&template).unwrap(), as_first_left);
+    let back = undo(&UndoRequest {
+        set: set.clone(),
+        change_set: 3,
+        newest_seen: None,
+        dry_run: false,
+    });
+    assert!(back.ok, "{:?}", back.error);
     assert_eq!(fs::read(&template).unwrap(), as_first_left);
-    // The other change set, sent again, lands.
-    lands(&set, &other);
 }
 
 #[test]

@@ -1094,8 +1094,7 @@ pub(super) fn commit_change_set_locked(
     if let Some(entry) = pending(&entries_before) {
         return Err(left_pending(entry));
     }
-    // A proposal ended while it was being applied, by another process,
-    // is not kept twice.
+    // Defend against keeping an ended proposal even at commit time.
     if let Some(keeping) = keeping {
         super::proposals::refuse_ended(&entries_before, keeping.proposal)?;
     }
@@ -1233,6 +1232,7 @@ pub(super) fn record_failed_attempt(
     outcome: &mut Result<ChangeReport, Error>,
     attempted: Option<Landing>,
     keeping: Option<&Keeping>,
+    locked: Option<&File>,
 ) {
     if request.dry_run {
         return;
@@ -1287,7 +1287,7 @@ pub(super) fn record_failed_attempt(
     if !folder.join(SET_SETTINGS_FILE).is_file() {
         return;
     }
-    let Ok(_lock) = lock(folder) else {
+    let Ok(_lock) = locked.is_none().then(|| lock(folder)).transpose() else {
         return;
     };
     let Ok(read) = read_text(folder) else {

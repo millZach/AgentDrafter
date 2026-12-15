@@ -13,7 +13,7 @@ use agentdrafter_core::{
     build_set_with, change_set_schema, change_with, operations, query_with, read_dwg, undo, Answer,
     ChangeReport, ChangeRequest, ErrorCode, HowChanged, JournalRequest, Object, ObjectColor,
     ObjectLineweight, Query, QueryRequest, Reply, Selection, SetBuildRequest, Settings,
-    UndoRequest, JOURNAL_FILE, LOCK_FILE, MARK_FILE,
+    UndoRequest, JOURNAL_FILE, LOCK_FILE, MARK_FILE, UNDO_STATES_FOLDER,
 };
 use serde_json::{json, Value};
 
@@ -148,6 +148,90 @@ fn polyline_points(object: &Object) -> Vec<[f64; 3]> {
 
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+}
+
+#[test]
+fn concurrent_changes_to_one_sheet_keep_both_objects_and_undo_in_order() {
+    for round in 0..3 {
+        let set = demo_set(&format!("concurrent-{round}"));
+        let before = snapshot::snapshot(&set);
+        let start = std::sync::Barrier::new(2);
+        let add = |id: &str, x: i32| {
+            let change = json!({"operations": [{
+                "op": "add_circle", "sheet": "DEMO-001", "id": id,
+                "center": [x, 5, 0], "radius": 0.5
+            }]});
+            start.wait();
+            lands(&set, change).journal_entry.unwrap()
+        };
+        let mut entries = std::thread::scope(|scope| {
+            let a = scope.spawn(|| add("first", 5));
+            let b = scope.spawn(|| add("second", 7));
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        entries.sort();
+        assert_eq!(entries, [1, 2]);
+        let journal = agentdrafter_core::journal(&JournalRequest { set: set.clone() })
+            .result
+            .unwrap();
+        assert_eq!(journal.can_undo, [1, 2]);
+        let row = row_text(&set, "DEMO-001");
+        let drawing = built(&set, "DEMO-001");
+        for id in ["first", "second"] {
+            assert!(row.contains(&format!("id: {id}")), "{row}");
+            assert!(matches!(
+                drawing[&format!("DEMO-001/{id}")],
+                Object::Circle(_)
+            ));
+        }
+
+        // Entry 2 must have saved the exact rows and DWG that entry 1 wrote.
+        let mut after_first = before.clone();
+        for file in &journal.entries[0].recorded.files {
+            let saved = set
+                .join(UNDO_STATES_FOLDER)
+                .join(file.after.as_ref().unwrap());
+            after_first.insert(set.join(&file.path), Some(fs::read(saved).unwrap()));
+        }
+        for (change_set, expected) in [(2, after_first), (1, before)] {
+            let reply = undo(&UndoRequest {
+                set: set.clone(),
+                change_set,
+                newest_seen: None,
+                dry_run: false,
+            });
+            assert!(reply.ok, "{:?}", reply.error);
+            assert_eq!(reply.result.unwrap().undid, [change_set]);
+            assert!(snapshot::snapshot(&set) == expected, "undo {change_set}");
+        }
+    }
+}
+
+#[test]
+fn a_dry_run_and_a_change_outside_a_set_create_no_journal_lock() {
+    let set = demo_set("no-lock");
+    let change = json!({"operations": [{
+        "op": "add_circle", "sheet": "DEMO-001", "center": [5, 5, 0], "radius": 0.5
+    }]});
+    let reply = dry_run(&set, change.clone());
+    assert!(reply.ok, "{:?}", reply.error);
+    assert!(!set.join(LOCK_FILE).exists());
+
+    let folder = set.parent().unwrap();
+    let error = apply(folder, change.clone()).error.unwrap();
+    assert_eq!(error.code, ErrorCode::ReadFailed);
+    assert_eq!(
+        error.file.as_deref().map(Path::new),
+        Some(folder.join("set.yaml").as_path())
+    );
+    assert!(!folder.join(".agentdrafter").exists());
+
+    // Recovery must not lock a non-set or truncate a leftover journal.
+    fs::create_dir(folder.join(".agentdrafter")).unwrap();
+    fs::write(folder.join(JOURNAL_FILE), b"{").unwrap();
+    assert_eq!(apply(folder, change).error.unwrap(), error);
+    assert!(!folder.join(LOCK_FILE).exists());
+    assert_eq!(fs::read(folder.join(JOURNAL_FILE)).unwrap(), b"{");
 }
 
 #[test]

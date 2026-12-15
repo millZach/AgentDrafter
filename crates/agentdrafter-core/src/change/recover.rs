@@ -87,7 +87,16 @@ pub(crate) fn recover(folder: &Path) -> Result<Option<RolledBack>, Error> {
     if pending(&read.entries).is_none() && read.torn.is_none() {
         return Ok(None);
     }
-    let _lock = lock(folder).map_err(|e| cannot(folder, None, &e.message))?;
+    let locked = lock(folder).map_err(|e| cannot(folder, None, &e.message))?;
+    recover_locked(folder, &locked)
+}
+
+/// Recheck the journal after acquiring the lock. A commit may have finished
+/// or stopped while the caller waited.
+pub(super) fn recover_locked(
+    folder: &Path,
+    _locked: &fs::File,
+) -> Result<Option<RolledBack>, Error> {
     let Some(read) = read_journal_file(folder)? else {
         return Ok(None);
     };
@@ -328,6 +337,8 @@ fn changed_since(folder: &Path, entry: &Entry) -> Result<Vec<String>, Error> {
 pub(crate) enum Unfinished {
     /// `display-list` with a change set: a preview.
     Preview,
+    /// `change` with `dry_run`.
+    DryRun,
     /// `propose` and `proposals`.
     Proposals,
     /// Reading a built DWG's drawing set without modifying the set.
@@ -355,6 +366,11 @@ pub(crate) fn refuse_unfinished(folder: &Path, who: Unfinished) -> Result<(), Er
         (None, None) => return Ok(()),
     };
     let message = match who {
+        Unfinished::DryRun => format!(
+            "a dry run of `change` on the drawing set `{}` cannot proceed: {what}. \
+             Run `journal` to recover the set first, then try again",
+            folder.display()
+        ),
         Unfinished::Preview => format!(
             "a change set cannot be drawn on the drawing set `{}` before it lands: {what}. A \
               preview writes nothing, so it does not roll that back; nothing was changed. Any \

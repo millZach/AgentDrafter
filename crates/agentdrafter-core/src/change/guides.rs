@@ -1427,6 +1427,7 @@ pub(super) fn prepare(
             None,
             false,
             None,
+            None,
         ),
         None => Err(Error::new(
             ErrorCode::BadValue,
