@@ -112,6 +112,7 @@ pub fn accept_with(
     settings: &Settings,
     via: Interface,
 ) -> Reply<AcceptReport> {
+    let _fonts = crate::text::fonts::cache_folders();
     if crate::original::is_drawing_file(&request.set) {
         return super::original_journal::accept_original(request, settings, via);
     }

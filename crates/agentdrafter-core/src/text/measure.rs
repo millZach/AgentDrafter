@@ -73,6 +73,7 @@ pub fn measure_text_with(
     request: &MeasureTextRequest,
     settings: &Settings,
 ) -> Result<TextMeasurement, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     check(request)?;
     let (font, used) = fonts::find(&request.font, settings);
     let line = font.line(&request.contents);

@@ -300,6 +300,7 @@ pub fn propose_with(
     settings: &Settings,
     via: Interface,
 ) -> Result<ProposeReport, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     propose_inner(request, settings, via, |_| {})
 }
 
@@ -531,6 +532,7 @@ pub fn proposals(request: &ProposalsRequest) -> Result<ProposalsReport, Error> {
 /// `change` records one, and the proposal goes on waiting. A proposal that
 /// has ended is refused (`proposal_ended`), and nothing is recorded.
 pub fn keep_with(request: &KeepRequest, settings: &Settings, via: Interface) -> Reply<KeepReport> {
+    let _fonts = crate::text::fonts::cache_folders();
     keep_inner(request, settings, via, || {})
 }
 

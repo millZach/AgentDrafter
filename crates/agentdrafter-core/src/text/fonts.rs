@@ -15,10 +15,19 @@
 //! Simplex, which is built in ([`super::hershey`]). The DWG still names the
 //! font the sheet asked for: the substitution is only in what AgentDrafter
 //! measures.
+//!
+//! While a command runs, each folder searched is listed at most once
+//! ([`cache_folders`]), so a font missing from every sheet of a set does
+//! not list the same folders again for every sheet (#148). The listings
+//! last only as long as the command: a font added between two commands is
+//! found by the second, even in a process that serves many.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde::Serialize;
 
@@ -602,33 +611,16 @@ fn read(name: &str, settings: &Settings) -> Result<(Font, Option<FontSource>), S
 /// folder already searched, as through a link back to one above it, is not
 /// searched again; `visited` holds each searched folder's real path.
 fn file_below(folder: &Path, name: &str, visited: &mut HashSet<PathBuf>) -> Option<PathBuf> {
-    let real = fs::canonicalize(folder).ok()?;
+    let real = real_path(folder)?;
     if !visited.insert(real) {
         return None;
     }
-    let mut alike: Vec<(std::ffi::OsString, PathBuf)> = Vec::new();
-    let mut inside: Vec<PathBuf> = Vec::new();
-    for entry in fs::read_dir(folder).ok()?.filter_map(Result::ok) {
-        let path = entry.path();
-        if path.is_dir() {
-            inside.push(path);
-        } else if path.is_file()
-            && entry
-                .file_name()
-                .to_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(name))
-        {
-            alike.push((entry.file_name(), path));
-        }
+    let listing = listing(folder)?;
+    if let Some(path) = listing.file(name) {
+        return Some(path.clone());
     }
-    if let Some((_, path)) = alike
-        .into_iter()
-        .min_by(|(a, _), (b, _)| (a != name, a).cmp(&(b != name, b)))
-    {
-        return Some(path);
-    }
-    inside.sort();
-    inside
+    listing
+        .folders
         .iter()
         .find_map(|inner| file_below(inner, name, visited))
 }
@@ -637,22 +629,166 @@ fn file_below(folder: &Path, name: &str, visited: &mut HashSet<PathBuf>) -> Opti
 /// alike, one with the name's own case wins, then the first in the order
 /// of their names, whatever order the system lists the folder in.
 pub(crate) fn file_in(folder: &Path, name: &str) -> Option<PathBuf> {
+    if let Some(listing) = cached(folder) {
+        return listing?.file(name).cloned();
+    }
+    // A file with the name's own case is found without listing the folder.
     let exact = folder.join(name);
     if exact.is_file() {
         return Some(exact);
     }
+    listing(folder)?.file(name).cloned()
+}
+
+/// What one listing of a folder found: its files by name, ignoring case,
+/// and the folders inside it.
+#[derive(Debug, Default)]
+struct Listing {
+    /// The files, by their name in ASCII lower case; those named alike are
+    /// in the order of their names.
+    files: HashMap<String, Vec<(OsString, PathBuf)>>,
+    /// The folders inside it, in the order of their names.
+    folders: Vec<PathBuf>,
+}
+
+impl Listing {
+    /// Lists `folder`, or nothing when it cannot be listed. A link counts
+    /// as what it leads to, as it always has.
+    fn of(folder: &Path) -> Option<Self> {
+        let mut listing = Self::default();
+        for entry in read_dir(folder).ok()?.filter_map(Result::ok) {
+            let path = entry.path();
+            // The kind a listing gives is free on most systems; only a
+            // link has to be followed to learn what it leads to.
+            let (is_folder, is_file) = match entry.file_type() {
+                Ok(kind) if !kind.is_symlink() => (kind.is_dir(), kind.is_file()),
+                _ => (path.is_dir(), path.is_file()),
+            };
+            if is_folder {
+                listing.folders.push(path);
+            } else if is_file {
+                let name = entry.file_name();
+                if let Some(key) = name.to_str().map(str::to_ascii_lowercase) {
+                    listing.files.entry(key).or_default().push((name, path));
+                }
+            }
+        }
+        for alike in listing.files.values_mut() {
+            alike.sort_by(|(a, _), (b, _)| a.cmp(b));
+        }
+        listing.folders.sort();
+        Some(listing)
+    }
+
+    /// The file named `name`, ignoring case: the one with the name's own
+    /// case, or else the first of those named alike in the order of their
+    /// names.
+    fn file(&self, name: &str) -> Option<&PathBuf> {
+        let alike = self.files.get(&name.to_ascii_lowercase())?;
+        alike
+            .iter()
+            .find(|(file, _)| file == name)
+            .or_else(|| alike.first())
+            .map(|(_, path)| path)
+    }
+}
+
+/// The folders listed while a command runs, and their real paths.
+#[derive(Default)]
+struct FolderCache {
+    listings: HashMap<PathBuf, Option<Rc<Listing>>>,
+    real_paths: HashMap<PathBuf, Option<PathBuf>>,
+}
+
+thread_local! {
+    /// This thread's cache, while a command on it holds a
+    /// [`FolderCacheGuard`]. A command runs on one thread.
+    static FOLDERS: RefCell<Option<FolderCache>> = const { RefCell::new(None) };
+}
+
+/// Lists each folder at most once until the guard it returns is dropped,
+/// which a command holds for as long as it runs. A guard taken while
+/// another is held, as when one command's entry point calls another's, adds
+/// nothing and clears nothing: the outermost guard clears the cache when it
+/// is dropped, on an early return or a panic too.
+pub(crate) fn cache_folders() -> FolderCacheGuard {
+    let outermost = FOLDERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let outermost = cache.is_none();
+        if outermost {
+            *cache = Some(FolderCache::default());
+        }
+        outermost
+    });
+    FolderCacheGuard { outermost }
+}
+
+/// Holds the folder cache [`cache_folders`] started.
+#[must_use = "the folder cache lasts only as long as its guard is held"]
+pub(crate) struct FolderCacheGuard {
+    outermost: bool,
+}
+
+impl Drop for FolderCacheGuard {
+    fn drop(&mut self) {
+        if self.outermost {
+            let _ = FOLDERS.try_with(|cache| cache.borrow_mut().take());
+        }
+    }
+}
+
+/// The listing of `folder` the cache holds, if it holds one: `Some(None)`
+/// when the folder could not be listed.
+fn cached(folder: &Path) -> Option<Option<Rc<Listing>>> {
+    FOLDERS.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .and_then(|cache| cache.listings.get(folder).cloned())
+    })
+}
+
+/// The listing of `folder`, listed at most once while a command runs.
+fn listing(folder: &Path) -> Option<Rc<Listing>> {
+    if let Some(listing) = cached(folder) {
+        return listing;
+    }
+    let listing = Listing::of(folder).map(Rc::new);
+    FOLDERS.with(|cache| {
+        if let Some(cache) = cache.borrow_mut().as_mut() {
+            cache.listings.insert(folder.to_path_buf(), listing.clone());
+        }
+    });
+    listing
+}
+
+/// The real path of `folder`, with every link followed, found at most once
+/// while a command runs.
+fn real_path(folder: &Path) -> Option<PathBuf> {
+    let known = FOLDERS.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .and_then(|cache| cache.real_paths.get(folder).cloned())
+    });
+    if let Some(real) = known {
+        return real;
+    }
+    let real = fs::canonicalize(folder).ok();
+    FOLDERS.with(|cache| {
+        if let Some(cache) = cache.borrow_mut().as_mut() {
+            cache.real_paths.insert(folder.to_path_buf(), real.clone());
+        }
+    });
+    real
+}
+
+/// Lists a folder: the one place a font folder is listed, so the tests can
+/// count how often.
+fn read_dir(folder: &Path) -> std::io::Result<fs::ReadDir> {
+    #[cfg(test)]
+    tests::LISTED.with(|listed| listed.borrow_mut().push(folder.to_path_buf()));
     fs::read_dir(folder)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                && entry.path().is_file()
-        })
-        .min_by_key(|entry| entry.file_name())
-        .map(|entry| entry.path())
 }
 
 #[cfg(test)]
@@ -1004,5 +1140,313 @@ mod tests {
         assert!((font.glyphs("A")[0].advance.0 - 0.7).abs() < 1e-15);
         let _ = fs::remove_dir_all(&first);
         let _ = fs::remove_dir_all(&second);
+    }
+
+    thread_local! {
+        /// Each folder [`read_dir`] listed on this test's thread, in order.
+        pub(super) static LISTED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The folders listed on this thread since the last call.
+    fn listed() -> Vec<PathBuf> {
+        LISTED.with(RefCell::take)
+    }
+
+    /// Says that `listed` holds each of `folders` once, and nothing else.
+    fn each_listed_once(mut listed: Vec<PathBuf>, folders: &[&Path]) {
+        let mut folders: Vec<PathBuf> = folders.iter().map(|f| f.to_path_buf()).collect();
+        listed.sort();
+        folders.sort();
+        assert_eq!(listed, folders);
+    }
+
+    /// Whether a folder cache is held on this thread.
+    fn caching() -> bool {
+        FOLDERS.with(|cache| cache.borrow().is_some())
+    }
+
+    #[test]
+    fn in_one_command_each_folder_is_listed_once_however_many_sheets_miss_a_font() {
+        let named = folder("once-named");
+        let system = folder("once-system");
+        fs::create_dir_all(system.join("a")).unwrap();
+        fs::create_dir_all(system.join("b").join("c")).unwrap();
+        fs::write(system.join("a").join("other.ttf"), truetype(500)).unwrap();
+        fs::write(system.join("b").join("c").join("found.ttf"), truetype(640)).unwrap();
+        let settings = with_system(&[&named], &[&system]);
+        let folders = [
+            named.as_path(),
+            &system,
+            &system.join("a"),
+            &system.join("b"),
+            &system.join("b").join("c"),
+        ];
+        listed();
+        {
+            let _command = cache_folders();
+            for _ in 0..100 {
+                // Each sheet takes a guard of its own, as `SheetFonts::find`
+                // does, inside the command's.
+                let _sheet = cache_folders();
+                // Missing, as are both of its open twins.
+                let (font, used) = find("arial.ttf", &settings);
+                assert!(matches!(font, Font::Hershey));
+                assert_eq!(used.why.as_deref(), Some("it is not in the font folders"));
+                let (font, _) = find("also-missing.ttf", &settings);
+                assert!(matches!(font, Font::Hershey));
+                let (font, used) = find("found.ttf", &settings);
+                assert_eq!(used.source, Some(FontSource::System));
+                assert_eq!(advance(&font), advance_of(640));
+            }
+        }
+        each_listed_once(listed(), &folders);
+        // Outside a command every lookup lists them again: the font and
+        // each of its twins.
+        find("arial.ttf", &settings);
+        assert_eq!(listed().len(), 3 * folders.len());
+        let _ = fs::remove_dir_all(&named);
+        let _ = fs::remove_dir_all(&system);
+    }
+
+    #[test]
+    fn in_one_command_a_file_in_the_names_own_case_wins_then_name_order() {
+        let (upper, mixed) = (("ADREVIEW.TTF", 500), ("ADReview.ttf", 700));
+        for (test, order) in [
+            ("cached-upper", [upper, mixed]),
+            ("cached-mixed", [mixed, upper]),
+        ] {
+            let dir = folder(test);
+            for (name, units) in order {
+                fs::write(dir.join(name), truetype(units)).unwrap();
+            }
+            if fs::read_dir(&dir).unwrap().count() < 2 {
+                eprintln!("this file system ignores case in file names: nothing to choose between");
+                let _ = fs::remove_dir_all(dir);
+                return;
+            }
+            // A named folder, then the same folder as a system folder,
+            // asked for either name first.
+            for searched in [settings(&[&dir]), with_system(&[], &[&dir])] {
+                for names in [
+                    ["adreview.ttf", "ADReview.ttf", "adreview.ttf"],
+                    ["ADReview.ttf", "adreview.ttf", "ADReview.ttf"],
+                ] {
+                    listed();
+                    let _command = cache_folders();
+                    for name in names {
+                        let (font, _) = find(name, &searched);
+                        let units = if name == "ADReview.ttf" { 700 } else { 500 };
+                        assert_eq!(advance(&font), advance_of(units), "{name} in {test}");
+                    }
+                    each_listed_once(listed(), &[&dir]);
+                }
+            }
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn in_one_command_a_folder_that_links_back_above_itself_still_ends_the_search() {
+        let system = folder("cached-loop");
+        fs::create_dir_all(system.join("a")).unwrap();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&system, system.join("a").join("back"));
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&system, system.join("a").join("back"));
+        if let Err(e) = linked {
+            eprintln!("cannot make a link to a folder here ({e}): no loop to search");
+            let _ = fs::remove_dir_all(&system);
+            return;
+        }
+        fs::create_dir_all(system.join("z")).unwrap();
+        fs::write(system.join("z").join("after.ttf"), truetype(660)).unwrap();
+        let settings = with_system(&[], &[&system]);
+        listed();
+        {
+            let _command = cache_folders();
+            for _ in 0..5 {
+                let (font, used) = find("after.ttf", &settings);
+                assert_eq!(used.source, Some(FontSource::System));
+                assert_eq!(advance(&font), advance_of(660));
+                let (font, used) = find("nowhere.ttf", &settings);
+                assert!(matches!(font, Font::Hershey));
+                assert_eq!(used.why.as_deref(), Some("it is not in the font folders"));
+            }
+        }
+        // The link leads back to a folder already searched: never listed.
+        each_listed_once(listed(), &[&system, &system.join("a"), &system.join("z")]);
+        let _ = fs::remove_dir_all(&system);
+    }
+
+    #[test]
+    fn a_font_added_during_a_command_is_found_by_the_next_one() {
+        let named = folder("fresh-named");
+        let system = folder("fresh-system");
+        fs::create_dir_all(system.join("inner")).unwrap();
+        let settings = with_system(&[&named], &[&system]);
+        {
+            let _command = cache_folders();
+            assert!(matches!(find("late.ttf", &settings).0, Font::Hershey));
+            assert!(matches!(find("later.ttf", &settings).0, Font::Hershey));
+            fs::write(named.join("Late.TTF"), truetype(610)).unwrap();
+            fs::write(system.join("inner").join("later.ttf"), truetype(620)).unwrap();
+            // The command goes on with the folders as it listed them.
+            assert!(matches!(find("late.ttf", &settings).0, Font::Hershey));
+            assert!(matches!(find("later.ttf", &settings).0, Font::Hershey));
+        }
+        {
+            let _command = cache_folders();
+            let (font, used) = find("late.ttf", &settings);
+            assert_eq!((advance(&font), used.source), (advance_of(610), None));
+            let (font, used) = find("later.ttf", &settings);
+            assert_eq!(
+                (advance(&font), used.source),
+                (advance_of(620), Some(FontSource::System))
+            );
+        }
+        // Outside a command nothing is kept: a font added is found at once.
+        assert!(matches!(find("latest.ttf", &settings).0, Font::Hershey));
+        fs::write(system.join("inner").join("latest.ttf"), truetype(630)).unwrap();
+        assert_eq!(advance(&find("latest.ttf", &settings).0), advance_of(630));
+        let _ = fs::remove_dir_all(&named);
+        let _ = fs::remove_dir_all(&system);
+    }
+
+    #[test]
+    fn a_guard_inside_a_command_leaves_the_commands_cache_and_the_outermost_clears_it() {
+        let named = folder("nested");
+        let settings = settings(&[&named]);
+        listed();
+        let command = cache_folders();
+        {
+            let _inner = cache_folders();
+            assert!(matches!(find("nested.ttf", &settings).0, Font::Hershey));
+        }
+        assert!(caching());
+        find("nested.ttf", &settings);
+        each_listed_once(listed(), &[&named]);
+        drop(command);
+        assert!(!caching());
+        find("nested.ttf", &settings);
+        each_listed_once(listed(), &[&named]);
+        // A command that fails part-way clears it too.
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _command = cache_folders();
+            find("nested.ttf", &settings);
+            panic!("a made-up failure part-way through a command");
+        }));
+        assert!(failed.is_err());
+        assert!(!caching());
+        let _ = fs::remove_dir_all(&named);
+    }
+
+    #[test]
+    fn a_set_built_plotted_and_checked_lists_each_font_folder_once_per_command() {
+        const SHEETS: usize = 12;
+        let root = folder("set");
+        let (set, named, system) = (root.join("set"), root.join("fonts"), root.join("system"));
+        let deep = system.join("b").join("deep");
+        for dir in [&set.join("templates"), &named, &system.join("a"), &deep] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(system.join("a").join("other.ttf"), truetype(500)).unwrap();
+        fs::write(deep.join("madeup-deep.ttf"), truetype(640)).unwrap();
+        fs::write(
+            set.join("set.yaml"),
+            "units: mm\noutput: dwg\nrows: rows.yaml\n",
+        )
+        .unwrap();
+        let rows: String = (1..=SHEETS)
+            .map(|n| {
+                format!(
+                    "  - sheet: S-{n}\n    template: templates/sheet.yaml\n    values:\n      \
+                     TITLE: SHEET {n}\n"
+                )
+            })
+            .collect();
+        fs::write(set.join("rows.yaml"), format!("rows:\n{rows}")).unwrap();
+        fs::write(
+            set.join("templates").join("sheet.yaml"),
+            "units: mm\n\
+             paper: ISO A4 landscape\n\
+             text_styles:\n  \
+               missing: {font: madeup-missing.ttf}\n  \
+               deep: {font: madeup-deep.ttf}\n\
+             objects:\n  \
+               - text: {contents: {row: TITLE}, position: [20, 20, 0], height: 5, style: missing}\n  \
+               - text: {contents: FOUND DEEP, position: [20, 40, 0], height: 5, style: deep}\n",
+        )
+        .unwrap();
+        let settings = with_system(&[&named], &[&system]);
+        let folders = [
+            named.as_path(),
+            &system,
+            &system.join("a"),
+            &system.join("b"),
+            &deep,
+        ];
+        let build = |overwrite| {
+            let request = crate::SetBuildRequest {
+                set: set.clone(),
+                overwrite,
+                clean: None,
+            };
+            let reply = crate::build_set_with(&request, &settings);
+            assert!(reply.ok, "{:#?}", reply.error);
+            let report = reply.result.unwrap();
+            assert_eq!(report.built, SHEETS);
+            report
+        };
+        listed();
+        let report = build(false);
+        each_listed_once(listed(), &folders);
+        // Every sheet reports what a lookup outside any command gives: the
+        // missing font's look-alike, and the deep one found.
+        let (_, alone) = find("madeup-missing.ttf", &settings);
+        listed();
+        for sheet in &report.sheets {
+            let built = sheet.result.as_ref().unwrap();
+            let [substitution] = &built.font_substitutions[..] else {
+                panic!("{}: {:#?}", sheet.sheet, built.font_substitutions);
+            };
+            assert_eq!(substitution.style, "missing");
+            assert_eq!(substitution.used, alone.used);
+            assert_eq!(Some(substitution.why.as_str()), alone.why.as_deref());
+        }
+        // The next command lists them afresh and builds the same bytes.
+        let dwgs = |report: &crate::SetReport| -> Vec<Vec<u8>> {
+            report
+                .sheets
+                .iter()
+                .map(|sheet| fs::read(&sheet.result.as_ref().unwrap().dwg).unwrap())
+                .collect()
+        };
+        let first = dwgs(&report);
+        let again = build(true);
+        each_listed_once(listed(), &folders);
+        assert_eq!(dwgs(&again), first);
+        let plotted = crate::plot_set_with(
+            &crate::PlotSetRequest {
+                set: set.clone(),
+                overwrite: false,
+                plot_style: None,
+                clean: None,
+            },
+            &settings,
+        );
+        assert!(plotted.ok, "{:#?}", plotted.error);
+        assert_eq!(plotted.result.unwrap().plotted, SHEETS);
+        each_listed_once(listed(), &folders);
+        let checked = crate::check_with(
+            &crate::CheckRequest {
+                source: set.clone(),
+                sheets: Vec::new(),
+            },
+            &settings,
+        )
+        .unwrap();
+        assert_eq!(checked.sheets.len(), SHEETS);
+        each_listed_once(listed(), &folders);
+        let _ = fs::remove_dir_all(&root);
     }
 }

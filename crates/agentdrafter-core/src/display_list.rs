@@ -509,6 +509,7 @@ pub fn display_list_with(
     request: &DisplayListRequest,
     settings: &Settings,
 ) -> Result<DisplayListReport, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     if let Some(tolerance) = request.tolerance {
         if !(tolerance.is_finite() && tolerance > 0.0) {
             return Err(Error::new(

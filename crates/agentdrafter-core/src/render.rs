@@ -234,6 +234,7 @@ pub fn render(request: &RenderRequest) -> Result<RenderReport, Error> {
 /// Renders a sheet to a PNG, reading fonts from the font folders `settings`
 /// names. The PNG is written whole or not at all.
 pub fn render_with(request: &RenderRequest, settings: &Settings) -> Result<RenderReport, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     render_within(request, settings, draw::MOST_HATCH_DASHES)
 }
 

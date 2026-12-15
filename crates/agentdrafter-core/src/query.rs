@@ -693,6 +693,7 @@ pub fn query(request: &QueryRequest) -> Result<QueryReport, Error> {
 /// Queries a drawing set, one sheet description, or a DWG, from its records,
 /// reading fonts from the font folders `settings` names to find extents.
 pub fn query_with(request: &QueryRequest, settings: &Settings) -> Result<QueryReport, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     let source = request.source.as_path();
     let need_set_paper = matches!(request.query, Query::Layout);
     let Loaded {

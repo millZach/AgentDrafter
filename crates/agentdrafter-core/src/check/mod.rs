@@ -308,6 +308,7 @@ pub fn check(request: &CheckRequest) -> Result<CheckReport, Error> {
 /// A sheet that cannot be read stops the check with its error, placed in
 /// its file: a report that left a sheet out could say it passed.
 pub fn check_with(request: &CheckRequest, settings: &Settings) -> Result<CheckReport, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     check_in(request, settings, None)
 }
 

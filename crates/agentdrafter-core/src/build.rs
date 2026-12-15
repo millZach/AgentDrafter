@@ -186,6 +186,7 @@ pub fn build_with_options(
     dwg_version: Option<DwgVersion>,
     settings: &Settings,
 ) -> Result<BuildReport, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     let description = request.description.as_path();
     let effective = resolve_build_format(format, request.output.as_deref())?;
     let version = dwg_version.unwrap_or_default();

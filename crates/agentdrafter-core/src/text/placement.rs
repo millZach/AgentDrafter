@@ -83,6 +83,7 @@ impl SheetFonts {
     /// Finds the font of every style the sheet defines, and of `Standard`
     /// when text, on the sheet or in a block it inserts, draws with it.
     pub(crate) fn find(sheet: &Sheet, settings: &Settings) -> Self {
+        let _fonts = super::fonts::cache_folders();
         let mut styles: Vec<TextStyle> = sheet.text_styles.clone();
         let in_blocks = sheet.blocks.iter().flat_map(|b| &b.objects);
         let standard_used = sheet
