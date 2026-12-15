@@ -629,6 +629,85 @@ fn a_joined_value_one_edit_spoils_blames_that_edit_and_both_roll_back() {
     );
 }
 
+/// Both texts start with A, so a failure in either points to the same row field.
+fn shared_text_failure(test: &str, a: &str, b: &str, c: &str) -> agentdrafter_core::Error {
+    let rows = "rows:
+  - sheet: S-1
+    template: templates/t.yaml
+    values: {A: OLD, B: OLD, C: ''}
+";
+    let set = set_with(test, rows);
+    fs::write(
+        set.join("templates/t.yaml"),
+        "units: mm
+objects:
+  - text: {id: first, contents: [{row: A}, {row: B}], position: [0, 0, 0], height: 3}
+  - text: {id: second, contents: [{row: A}, ' ', {row: C}], position: [0, 10, 0], height: 3}
+",
+    )
+    .unwrap();
+    let reply = apply(
+        &set,
+        json!([
+            {"op": "change", "target": {"id": "S-1/first"}, "row_value": "A", "set": {"contents": a}},
+            {"op": "change", "target": {"id": "S-1/first"}, "row_value": "B", "set": {"contents": b}},
+            {"op": "change", "target": {"id": "S-1/second"}, "row_value": "C", "set": {"contents": c}}
+        ]),
+    );
+    let report = reply.result.unwrap();
+    assert_eq!((report.landed, report.failed), (0, 1), "{report:#?}");
+    assert_eq!(fs::read_to_string(set.join("rows.yaml")).unwrap(), rows);
+    let error = sheet_of(&report, "S-1").error.clone().unwrap();
+    assert_eq!(error.code, ErrorCode::BadValue, "{error:#?}");
+    assert!(
+        error.message.contains("objects[0].text.contents"),
+        "{error:#?}"
+    );
+    error
+}
+
+fn assert_first_two_edits_blamed(error: &agentdrafter_core::Error) {
+    assert_eq!(error.field.as_deref(), Some("operations[0]"), "{error:#?}");
+    assert!(
+        error
+            .message
+            .starts_with("operations 0 (`change`) and 1 (`change`) on sheet "),
+        "{error:#?}"
+    );
+}
+
+#[test]
+fn a_joined_value_blames_only_edits_to_the_parts_of_the_failing_text() {
+    let error = shared_text_failure("shared-parts", r"\U+", "0041", "NEW");
+    assert_first_two_edits_blamed(&error);
+}
+
+#[test]
+fn the_same_error_in_another_text_does_not_blame_its_edit() {
+    let error = shared_text_failure("shared-code", r"\U+", "0041", r"\U+0042");
+    assert_first_two_edits_blamed(&error);
+}
+
+#[test]
+fn an_edit_alone_must_fail_at_the_same_place_even_when_the_row_field_matches() {
+    // With C originally empty, blanking A alone leaves only the second text
+    // blank. Both failures are BadValue at rows[0].values.A.
+    let error = shared_text_failure("shared-place", "", "", "NEW");
+    assert_first_two_edits_blamed(&error);
+}
+
+#[test]
+fn a_single_edit_can_spoil_a_text_that_shares_a_row_value() {
+    let error = shared_text_failure("shared-single", "GOOD", r"\U+0041", "NEW");
+    assert_eq!(error.field.as_deref(), Some("operations[1].set.contents"));
+    assert!(
+        error
+            .message
+            .starts_with("operation 1 (`change`) on sheet "),
+        "{error:#?}"
+    );
+}
+
 #[test]
 fn row_value_is_a_row_values_name_in_the_schema_and_the_reader() {
     let set = built_set("row-value-name");

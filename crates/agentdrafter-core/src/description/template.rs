@@ -80,6 +80,16 @@ struct Filled {
     parts: Option<String>,
 }
 
+/// The template place a validation error came from before it was moved to
+/// the rows file. A row value can fill several places with different parts.
+pub(crate) struct FailedPlace {
+    pub place: String,
+    pub row_values: Vec<String>,
+}
+
+/// Keep the place for change attribution without adding it to the public error.
+pub(crate) type SheetResult<T> = Result<T, (Error, Option<Box<FailedPlace>>)>;
+
 /// Reads the template in the file at `path` as the sheet `row` names,
 /// filled in with the row's values. The sheet is built in a drawing set
 /// whose declared unit is `set_units`, which the template must be in.
@@ -138,6 +148,19 @@ pub(crate) fn template_in(
     set_units: Unit,
     notices: &mut Vec<Notice>,
 ) -> Result<(SheetRecord, Option<LibraryFile>), Error> {
+    template_in_with_failure(files, text, path, row, set_units, notices).map_err(|(e, _)| e)
+}
+
+/// As [`template_in`], retaining the place that failed when a row value
+/// filled it.
+pub(crate) fn template_in_with_failure(
+    files: &dyn ReadFiles,
+    text: &str,
+    path: &Path,
+    row: &Row,
+    set_units: Unit,
+    notices: &mut Vec<Notice>,
+) -> SheetResult<(SheetRecord, Option<LibraryFile>)> {
     let mut library: Option<LibraryFile> = None;
     let mut noticed = Vec::new();
     let (sheet, objects) = fill_with_records(
@@ -149,7 +172,7 @@ pub(crate) fn template_in(
         notices,
         &mut noticed,
     )
-    .map_err(|e| e.or_in_file(path))?;
+    .map_err(|(e, place)| (e.or_in_file(path), place))?;
     // What reading the block library noticed, then the sheet's objects.
     if let Some(read) = &mut library {
         let from_library = std::mem::take(&mut read.noticed);
@@ -203,6 +226,7 @@ pub(super) fn fill(
         &mut Vec::new(),
     )
     .map(|(sheet, _)| sheet)
+    .map_err(|(e, _)| e)
 }
 
 /// Reads the text of a template as the sheet `row` names, filled in with
@@ -221,8 +245,8 @@ pub(super) fn fill_with_records(
     load: &mut dyn FnMut(&str) -> Result<BlockLibrary, Error>,
     notices: &mut Vec<Notice>,
     noticed: &mut Vec<Noticed>,
-) -> Result<(Sheet, Vec<ObjectRecord>), Error> {
-    let mut root = strict_yaml::read(text)?;
+) -> SheetResult<(Sheet, Vec<ObjectRecord>)> {
+    let mut root = strict_yaml::read(text).map_err(|e| (e, None))?;
     let mut filled: Vec<Filled> = Vec::new();
     let mut missing: Vec<(String, String)> = Vec::new();
     // A list given for an attribute is a list of parts or a tag's values,
@@ -279,11 +303,12 @@ pub(super) fn fill_with_records(
                 None => missing.push((name, place)),
             }
             Ok(())
-        })?;
+        })
+        .map_err(|e| (e, None))?;
     }
     notices.extend(unused_values(row, &filled, &missing, rows_file));
     if !missing.is_empty() {
-        return Err(missing_values(row, &missing).in_file(rows_file));
+        return Err((missing_values(row, &missing).in_file(rows_file), None));
     }
     let row_objects = RowObjects {
         items: &row.objects,
@@ -737,14 +762,29 @@ fn missing_values(row: &Row, missing: &[(String, String)]) -> Error {
 /// Moves an error about a value the row filled in to that value in the rows
 /// file, saying which sheet and which place in the template it is about.
 /// Any other error is left as it is.
-fn at_row_value(error: Error, filled: &[Filled], row: &Row, rows_file: &Path) -> Error {
+fn at_row_value(
+    error: Error,
+    filled: &[Filled],
+    row: &Row,
+    rows_file: &Path,
+) -> (Error, Option<Box<FailedPlace>>) {
     let Some(f) = filled.iter().find(|f| {
         error.file.is_none()
             && error.field.as_deref() == Some(f.place.as_str())
             && error.line == Some(f.at.line)
             && error.column == Some(f.at.column)
     }) else {
-        return error;
+        return (error, None);
+    };
+    // Each list contributed its names once, in order, via parts::names.
+    let row_values = filled
+        .iter()
+        .filter(|entry| entry.place == f.place && entry.at == f.at)
+        .map(|entry| entry.name.clone())
+        .collect();
+    let failed = FailedPlace {
+        place: f.place.clone(),
+        row_values,
     };
     let at = row.value(&f.name).map_or(row.at, |v| v.at);
     let message = match &f.parts {
@@ -758,12 +798,13 @@ fn at_row_value(error: Error, filled: &[Filled], row: &Row, rows_file: &Path) ->
             row.sheet, row.template, f.place, f.name, error.message
         ),
     };
-    Error {
+    let error = Error {
         message,
         field: Some(row.value_path(&f.name)),
         line: Some(at.line),
         column: Some(at.column),
         file: Some(rows_file.display().to_string()),
         ..error
-    }
+    };
+    (error, Some(Box::new(failed)))
 }

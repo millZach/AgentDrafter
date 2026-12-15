@@ -61,10 +61,10 @@ use crate::description::parts::{self, Unsplit};
 use crate::description::SheetRecord;
 use crate::description::{
     article, library_named, mark_text, one_name, read_file, read_rows_files_in, read_set_settings,
-    rows_of, shown_mtext, template_at, template_in, template_path, AttributeSet, Disk, FromRow,
-    GivenValue, How, LeaderLineEdit, Listed, MarkFailure, Matched, ObjectList, ReadFiles,
-    RecordFile, Resolved, Row, RowsFile, TableEdit, Transform, COPY_OF_KEY, ID_SEPARATOR,
-    LONGEST_ID,
+    rows_of, shown_mtext, template_at, template_in_with_failure, template_path, AttributeSet, Disk,
+    FailedPlace, FromRow, GivenValue, How, LeaderLineEdit, Listed, MarkFailure, Matched,
+    ObjectList, ReadFiles, RecordFile, Resolved, Row, RowsFile, SheetResult, TableEdit, Transform,
+    COPY_OF_KEY, ID_SEPARATOR, LONGEST_ID,
 };
 use crate::dwg::BuildMark;
 use crate::error::{Error, ErrorCode};
@@ -763,15 +763,15 @@ pub(super) fn apply(
             let mut found = Vec::new();
             let outcome = rows
                 .as_ref()
-                .map_err(Clone::clone)
+                .map_err(|e| (e.clone(), None))
                 .and_then(|rows| validate(&mut at, rows, k, settings, &mut found));
             notices.insert(k, found);
             match outcome {
                 Ok(sheet) => {
                     prepared.insert(k, sheet);
                 }
-                Err(e) => {
-                    let e = attribute(e, &at, ops, k, settings);
+                Err((e, place)) => {
+                    let e = attribute(e, place.as_deref(), &at, ops, k, settings);
                     failed.insert(k, e);
                 }
             }
@@ -12807,9 +12807,9 @@ fn validate(
     k: usize,
     settings: &Settings,
     notices: &mut Vec<Notice>,
-) -> Result<PreparedSheet, Error> {
-    let record = sheet_record(at, rows, k, notices)?;
-    prepare_writable(at.files, k, &record, settings)
+) -> SheetResult<PreparedSheet> {
+    let record = sheet_record_with_failure(at, rows, k, notices)?;
+    prepare_writable(at.files, k, &record, settings).map_err(|e| (e, None))
 }
 
 /// Check both refusals. A proposal may wait for a DWG to become writable,
@@ -12931,31 +12931,41 @@ fn sheet_record(
     k: usize,
     notices: &mut Vec<Notice>,
 ) -> Result<SheetRecord, Error> {
+    sheet_record_with_failure(at, rows, k, notices).map_err(|(e, _)| e)
+}
+
+fn sheet_record_with_failure(
+    at: &Attempt,
+    rows: &[Row],
+    k: usize,
+    notices: &mut Vec<Notice>,
+) -> SheetResult<SheetRecord> {
     let files = at.files;
     let t = files.template_of[k];
     let template = &files.templates[t];
+    let no_place = |e| (e, None);
     let text = match &at.templates[t] {
-        Some(Ok(file)) => match file.new_text()? {
+        Some(Ok(file)) => match file.new_text().map_err(no_place)? {
             Some(text) => text,
-            None => template.text.clone()?,
+            None => template.text.clone().map_err(no_place)?,
         },
-        Some(Err(e)) => return Err(e.clone()),
-        None => template.text.clone()?,
+        Some(Err(e)) => return Err(no_place(e.clone())),
+        None => template.text.clone().map_err(no_place)?,
     };
     // The block library the template names, as the change set edited it.
     let mut edited = Edited { library: None };
     if let Some(l) = files.library_of[t] {
         match &at.libraries[l] {
             Some(Ok(file)) => {
-                if let Some(text) = file.new_text()? {
+                if let Some(text) = file.new_text().map_err(no_place)? {
                     edited.library = Some((l, files, text));
                 }
             }
-            Some(Err(e)) => return Err(e.clone()),
+            Some(Err(e)) => return Err(no_place(e.clone())),
             None => {}
         }
     }
-    let (record, _) = template_in(
+    let (record, _) = template_in_with_failure(
         &edited,
         &text,
         &template.path,
@@ -13207,6 +13217,7 @@ fn writable(dwg: &Path) -> Result<(), Error> {
 /// operation. An error no operation caused is the sheet's own.
 fn attribute(
     error: Error,
+    failed_place: Option<&FailedPlace>,
     at: &Attempt,
     ops: &[Operation],
     k: usize,
@@ -13267,7 +13278,7 @@ fn attribute(
                 cause = Some((i, rest.to_owned(), matched));
             }
         } else if let Some(value) = field.strip_prefix(&format!("rows[{}].values.", row.index)) {
-            let blamed = blame_row_values(at, k, value, &error);
+            let blamed = blame_row_values(at, k, value, &error, failed_place);
             match blamed.as_slice() {
                 [] => {}
                 [i] => cause = Some((*i, String::new(), None)),
@@ -13357,69 +13368,30 @@ fn attribute(
     }
 }
 
-/// The operations to blame for `error`, about sheet `k`'s row value
-/// `value`, in order. A value a template joins in a list of parts with
-/// others may fail for another's text, so every operation that set one of
-/// those values is tried: the sheet is read with that operation's values
-/// alone, the others as they were, and an operation whose values alone
-/// fail so is to blame. When exactly one is, it is named; otherwise each
-/// that set one is. A value no list joins is blamed on the operation that
-/// set it.
-fn blame_row_values(at: &Attempt, k: usize, value: &str, error: &Error) -> Vec<usize> {
+/// Try each operation that set a row value at the failing template place
+/// with the other values as they were. If exactly one reproduces the error
+/// at the same row field and template place, name it. Otherwise name every
+/// contributor in operation order. Without a place, use only `value`.
+fn blame_row_values(
+    at: &Attempt,
+    k: usize,
+    value: &str,
+    error: &Error,
+    failed_place: Option<&FailedPlace>,
+) -> Vec<usize> {
     let files = at.files;
-    let t = files.template_of[k];
-    let set_by = |name: &str| {
-        at.values
-            .iter()
-            .find(|(r, n, _)| *r == k && n == name)
-            .map(|(_, _, i)| *i)
-    };
-    // The template as the change set has it, or as it was when the change
-    // set has not read it.
-    let read;
-    let template = match &at.templates[t] {
-        Some(Ok(template)) => template,
-        _ => match files.templates[t]
-            .text
-            .clone()
-            .and_then(|text| RecordFile::from_text(&files.templates[t].path, text))
-        {
-            Ok(found) => {
-                read = found;
-                &read
-            }
-            Err(_) => return set_by(value).into_iter().collect(),
-        },
-    };
-    // How many times each block the template's inserts place carries a tag,
-    // as the library stands.
-    let library = files.library_of[t].and_then(|l| match &at.libraries[l] {
-        Some(Ok(library)) => Some(library),
-        _ => None,
-    });
-    let carried: Vec<(String, Vec<String>)> = template
-        .inserts(ObjectList::Template)
-        .into_iter()
-        .filter_map(|insert| {
-            let tags = library?.block_carried_tags(&insert.block)?;
-            Some((insert.block, tags))
+    let mut contributed: Vec<usize> = at
+        .values
+        .iter()
+        .filter(|(r, name, _)| {
+            *r == k && failed_place.map_or(name == value, |p| p.row_values.contains(name))
         })
+        .map(|(_, _, i)| *i)
         .collect();
-    let carries = |block: &str, tag: &str| {
-        carried
-            .iter()
-            .find(|(b, _)| b == block)
-            .map(|(_, tags)| tags.iter().filter(|t| *t == tag).count())
-    };
-    let beside = template.parts_beside(value, &carries);
-    let mut contributed: Vec<usize> = beside.iter().filter_map(|name| set_by(name)).collect();
     contributed.sort_unstable();
     contributed.dedup();
     if contributed.len() < 2 {
-        return set_by(value)
-            .or(contributed.first().copied())
-            .into_iter()
-            .collect();
+        return contributed;
     }
     let rows = match at.rows_now() {
         Ok(rows) => rows,
@@ -13437,7 +13409,14 @@ fn blame_row_values(at: &Attempt, k: usize, value: &str, error: &Error) -> Vec<u
                 .collect();
             let mut tried = files.rows.clone();
             tried[k] = files.rows[k].with_values_of(&rows[k], &names);
-            sheet_record(at, &tried, k, &mut Vec::new()).is_err_and(|e| e.code == error.code)
+            sheet_record_with_failure(at, &tried, k, &mut Vec::new()).is_err_and(
+                |(e, isolated_place)| {
+                    e.code == error.code
+                        && e.field == error.field
+                        && isolated_place.as_ref().map(|p| p.place.as_str())
+                            == failed_place.map(|p| p.place.as_str())
+                },
+            )
         })
         .collect();
     if alone.len() == 1 {
@@ -14485,7 +14464,7 @@ fn guide_op(
     // sibling sheet's DWG cannot be written is refused as the step's.
     let rows = at.rows_now()?;
     for &sheet_k in &applied.sheets {
-        validate(at, &rows, sheet_k, settings, &mut Vec::new()).map_err(|e| {
+        validate(at, &rows, sheet_k, settings, &mut Vec::new()).map_err(|(e, _)| {
             let key = e
                 .field
                 .as_deref()
