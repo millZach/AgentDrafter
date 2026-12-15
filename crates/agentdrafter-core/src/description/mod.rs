@@ -91,6 +91,7 @@ pub(crate) use set_schema::{rows_schema, set_schema, template_schema, VALUE_NAME
 pub(crate) use table::CELL_KEYS;
 pub(crate) use template::{
     library_named, read_template, read_template_in, template_at, template_in,
+    template_in_with_failure, FailedPlace, SheetResult,
 };
 
 /// The keys at the top of a sheet description.

@@ -3633,36 +3633,6 @@ impl RecordFile {
         places
     }
 
-    /// The names of the row values the template's lists of parts join
-    /// beside the row value `name`, it among them, each once: every value
-    /// that fills a place `name` fills in parts. `carries` says how many
-    /// times an insert's block carries a tag.
-    pub(crate) fn parts_beside(&self, name: &str, carries: Carries) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
-        let Some(items) = self.items(ObjectList::Template) else {
-            return names;
-        };
-        for item in items {
-            let mut item = item.clone();
-            let _ = super::template::places_in(&mut item, "", carries, &mut |node, _, parts| {
-                let held = parts
-                    .take()
-                    .then(|| parts_of(node))
-                    .flatten()
-                    .unwrap_or_default();
-                if held.contains(&Part::Row(name.to_owned())) {
-                    for found in super::parts::names(&held) {
-                        if !names.contains(&found) {
-                            names.push(found);
-                        }
-                    }
-                }
-                Ok(())
-            });
-        }
-        names
-    }
-
     /// The file's new text, with every edit made, or `None` when nothing
     /// was edited. The text is read back and must read as the edits made
     /// it.
