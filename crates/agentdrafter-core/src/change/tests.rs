@@ -107,6 +107,7 @@ fn apply(
         &ChangeRequest {
             set: set.to_owned(),
             change_set: change_set.clone(),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),

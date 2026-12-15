@@ -282,6 +282,10 @@ pub struct ReviseRequest {
     pub set: PathBuf,
     /// The change set, as plain data: `{"operations": [...]}`.
     pub change_set: Value,
+    /// Refuse the change unless this is the original's newest journal
+    /// entry, 0 for an empty journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_seen: Option<u64>,
     /// Report what the revision would do, and write nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
@@ -318,7 +322,8 @@ pub fn revise(request: &ReviseRequest) -> Reply<RevisionReport> {
 /// On non-dry-run calls, acquires the original's journal lock, rolls back any
 /// unfinished pending commit first (reporting `rolled_back`), commits the
 /// revision write-ahead (`pending` -> atomic file placement -> `done`), and
-/// records a `failed_attempt` entry on refusal or error. On `--dry-run`, takes
+/// records a `failed_attempt` entry on refusal or error unless the journal
+/// differs from `newest_seen`, which refuses before revision. On `--dry-run`, takes
 /// no write lock, writes no journal entry, and refuses if an unfinished
 /// pending commit exists.
 pub fn revise_with(request: &ReviseRequest, settings: &Settings) -> Reply<RevisionReport> {
@@ -362,6 +367,9 @@ pub fn revise_with(request: &ReviseRequest, settings: &Settings) -> Reply<Revisi
         if let Err(error) = oj.refuse_unfinished() {
             return Reply::from(Err(error));
         }
+        if let Err(error) = oj.check_change_base(request.newest_seen) {
+            return Reply::from(Err(error));
+        }
         return match prepare_revision(
             request,
             settings,
@@ -386,6 +394,9 @@ pub fn revise_with(request: &ReviseRequest, settings: &Settings) -> Reply<Revisi
         Ok(rb) => rb,
         Err(error) => return Reply::from(Err(error)),
     };
+    if let Err(error) = oj.check_change_base(request.newest_seen) {
+        return Reply::from(Err(error)).after(rolled_back);
+    }
 
     let reply = match prepare_revision(
         request,

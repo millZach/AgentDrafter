@@ -141,6 +141,7 @@ fn revises_made_up_original_with_all_operations_and_preserves_untouched_objects(
         &ReviseRequest {
             set: orig.clone(),
             change_set,
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -238,6 +239,7 @@ fn revises_made_up_original_with_all_operations_and_preserves_untouched_objects(
         &ReviseRequest {
             set: orig.clone(),
             change_set: json!({"operations": [{"op": "add_line", "from": [0, 0, 0], "to": [10, 10, 0]}]}),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -282,6 +284,7 @@ fn revision_preserves_original_dwg_version_across_multiple_versions() {
                         {"op": "add_line", "from": [1, 2, 0], "to": [11, 12, 0]}
                     ]
                 }),
+                newest_seen: None,
                 dry_run: false,
                 output: None,
                 allow_loss: false,
@@ -332,6 +335,7 @@ fn decode_loss_gate_refuses_without_allow_loss_and_preserves_custom_object_with_
         &ReviseRequest {
             set: custom_dwg.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -364,6 +368,7 @@ fn decode_loss_gate_refuses_without_allow_loss_and_preserves_custom_object_with_
         &ReviseRequest {
             set: custom_dwg.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: true,
@@ -413,6 +418,7 @@ fn safety_refuses_original_existing_symlink_dir_and_non_dwg_output() {
         &ReviseRequest {
             set: orig.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: false,
             output: Some(orig.clone()),
             allow_loss: false,
@@ -433,6 +439,7 @@ fn safety_refuses_original_existing_symlink_dir_and_non_dwg_output() {
         &ReviseRequest {
             set: orig.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: false,
             output: Some(existing.clone()),
             allow_loss: false,
@@ -453,6 +460,7 @@ fn safety_refuses_original_existing_symlink_dir_and_non_dwg_output() {
         &ReviseRequest {
             set: orig.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: false,
             output: Some(subdir),
             allow_loss: false,
@@ -470,6 +478,7 @@ fn safety_refuses_original_existing_symlink_dir_and_non_dwg_output() {
         &ReviseRequest {
             set: orig.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: false,
             output: Some(dir.join("out.yaml")),
             allow_loss: false,
@@ -491,6 +500,7 @@ fn safety_refuses_original_existing_symlink_dir_and_non_dwg_output() {
             &ReviseRequest {
                 set: orig.clone(),
                 change_set: cs.clone(),
+                newest_seen: None,
                 dry_run: false,
                 output: Some(link),
                 allow_loss: false,
@@ -524,6 +534,7 @@ fn all_or_nothing_and_dry_run_write_zero_files() {
                     {"op": "delete", "target": {"id": "ATOM-1/handle:DEAD"}}
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -545,6 +556,7 @@ fn all_or_nothing_and_dry_run_write_zero_files() {
         &ReviseRequest {
             set: dry_orig.clone(),
             change_set: json!({"operations": [{"op": "add_line", "from": [0, 0, 0], "to": [10, 0, 0]}]}),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,
@@ -583,6 +595,7 @@ fn target_resolution_locked_layer_and_ambiguous_names() {
         &ReviseRequest {
             set: orig.clone(),
             change_set: json!({"operations": [{"op": "delete", "target": {"id": locked_id}}]}),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,
@@ -600,6 +613,7 @@ fn target_resolution_locked_layer_and_ambiguous_names() {
         &ReviseRequest {
             set: orig.clone(),
             change_set: json!({"operations": [{"op": "add_line", "sheet": "OTHER", "from": [0, 0, 0], "to": [1, 0, 0]}]}),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,
@@ -617,6 +631,7 @@ fn target_resolution_locked_layer_and_ambiguous_names() {
         &ReviseRequest {
             set: orig.clone(),
             change_set: json!({"operations": [{"op": "import_blocks", "from": "other.dwg"}]}),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,
@@ -636,6 +651,7 @@ fn target_resolution_locked_layer_and_ambiguous_names() {
         &ReviseRequest {
             set: dup,
             change_set: json!({"operations": [{"op": "move", "target": {"name": "shared_name"}, "by": [1, 0, 0]}]}),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,
@@ -796,6 +812,7 @@ fn change_layer_in_place_preserves_unmodeled_true_color_linetype_and_lineweight(
                     {"op": "change_layer", "name": "TRUECOL", "set": {"locked": false}}
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -831,6 +848,7 @@ fn refuses_non_exact_six_byte_dwg_header_like_ad1032() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [0, 0, 0], "to": [5, 0, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -878,6 +896,7 @@ fn damaged_dwg_refused_without_allow_loss_and_revises_with_allow_loss() {
         &ReviseRequest {
             set: damaged.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -911,6 +930,7 @@ fn damaged_dwg_refused_without_allow_loss_and_revises_with_allow_loss() {
         &ReviseRequest {
             set: damaged,
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: true,
@@ -968,6 +988,7 @@ fn polyline3d_points_change_preserves_xdata_and_copy_allocates_distinct_vertex_h
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -1045,6 +1066,7 @@ fn copy_strips_raw_dwg_eed_id_and_block_def_handle_is_refused() {
                     {"op": "copy", "target": {"id": "CARRIED/my_line"}, "by": [0, 20, 0]}
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -1077,6 +1099,7 @@ fn copy_strips_raw_dwg_eed_id_and_block_def_handle_is_refused() {
                     {"op": "delete", "target": {"id": format!("BLKREF/handle:{blk_ent_hex}")}}
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -1159,6 +1182,7 @@ fn mirror_asymmetric_insert_and_move_neg_z_arc_roundtrip_accurately() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -1205,6 +1229,7 @@ fn mirror_asymmetric_insert_and_move_neg_z_arc_roundtrip_accurately() {
                     {"op": "move", "target": {"id": format!("NEGZ/handle:{arc_hex}")}, "by": [5, 10, 0]}
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -1244,6 +1269,7 @@ fn constant_and_locked_layer_attributes_and_locked_copies_refused() {
                     {"op": "set_attribute", "target": {"id": ins_id}, "tag": "TAG", "occurrence": 1, "value": "NO"}
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,
@@ -1265,6 +1291,7 @@ fn constant_and_locked_layer_attributes_and_locked_copies_refused() {
                     {"op": "set_attribute", "target": {"id": ins_id}, "tag": "TAG", "occurrence": 2, "value": "UPDATED"}
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -1288,6 +1315,7 @@ fn constant_and_locked_layer_attributes_and_locked_copies_refused() {
             &ReviseRequest {
                 set: base.clone(),
                 change_set: cs.clone(),
+                newest_seen: None,
                 dry_run: true,
                 output: None,
                 allow_loss: false,
@@ -1349,6 +1377,7 @@ fn duplicate_transform_and_copy_targets_refused_atomically() {
             &ReviseRequest {
                 set: orig.clone(),
                 change_set: cs,
+                newest_seen: None,
                 dry_run: false,
                 output: None,
                 allow_loss: false,
@@ -1383,6 +1412,7 @@ fn name_only_add_and_rename_keep_handle_id_and_unicode_id_does_not_panic() {
             change_set: json!({
                 "operations": [{"op": "delete", "target": {"id": "NAME-1/ééééé"}}]
             }),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,
@@ -1411,6 +1441,7 @@ fn name_only_add_and_rename_keep_handle_id_and_unicode_id_does_not_panic() {
                     {"op": "change", "target": {"id": orig_line_id}, "set": {"name": "renamed_orig"}}
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -1539,6 +1570,7 @@ fn array_path_refuses_non_curve_insert() {
                     "count": 3
                 }]
             }),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,
@@ -1648,6 +1680,7 @@ fn mirror_asymmetric_minsert_across_x_and_y_axes_mirrors_every_grid_instance() {
                     "erase_source": true
                 }]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(dir.join("MINS.mx.dwg")),
             allow_loss: false,
@@ -1680,6 +1713,7 @@ fn mirror_asymmetric_minsert_across_x_and_y_axes_mirrors_every_grid_instance() {
                     "erase_source": true
                 }]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(dir.join("MINS.my.dwg")),
             allow_loss: false,
@@ -1726,6 +1760,7 @@ fn unlocked_insert_with_locked_attribute_refuses_move_transform_copy_and_delete(
             &ReviseRequest {
                 set: orig.clone(),
                 change_set: cs.clone(),
+                newest_seen: None,
                 dry_run: false,
                 output: None,
                 allow_loss: false,
@@ -1793,6 +1828,7 @@ fn leading_zero_handle_alias_is_deduplicated_in_transform_and_copy() {
             &ReviseRequest {
                 set: orig.clone(),
                 change_set: cs.clone(),
+                newest_seen: None,
                 dry_run: false,
                 output: None,
                 allow_loss: false,
@@ -1814,6 +1850,7 @@ fn leading_zero_handle_alias_is_deduplicated_in_transform_and_copy() {
             change_set: json!({
                 "operations": [{"op": "move", "target": {"id": id_spaced}, "by": [1, 0, 0]}]
             }),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,
@@ -1855,6 +1892,7 @@ fn scale_minsert_overflow_refused_with_bad_value() {
                     "factor": 1e308
                 }]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -1940,6 +1978,7 @@ fn original_journal_per_file_isolation_empty_read_and_safe_key() {
         &ReviseRequest {
             set: p101.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -1953,6 +1992,7 @@ fn original_journal_per_file_isolation_empty_read_and_safe_key() {
         &ReviseRequest {
             set: p102.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -1978,6 +2018,51 @@ fn original_journal_per_file_isolation_empty_read_and_safe_key() {
 }
 
 #[test]
+fn original_change_checks_newest_seen_before_writing_a_revision_or_failed_attempt() {
+    let dir = scratch("orig_change_newest_seen");
+    let orig = build_made_up_original(&dir, "LOOP-201");
+    let settings = Settings::default().without_system_fonts();
+    let send = |seen, dry_run| {
+        revise_with(
+            &ReviseRequest {
+                set: orig.clone(),
+                change_set: json!({"operations": [
+                    {"op": "add_line", "from": [1, 1, 0], "to": [20, 1, 0]}
+                ]}),
+                newest_seen: Some(seen),
+                dry_run,
+                output: None,
+                allow_loss: false,
+                expected_original_sha256: None,
+                plot_style: None,
+                no_pdf: true,
+            },
+            &settings,
+        )
+    };
+    assert!(send(0, true).ok);
+    assert!(!dir.join(".agentdrafter").exists());
+    let first = send(0, false);
+    assert!(first.ok, "{:?}", first.error);
+    assert_eq!(first.result.unwrap().journal_entry, Some(1));
+    let path = crate::change::original_journal_file(&orig).unwrap();
+    let recorded = fs::read(&path).unwrap();
+    let files = dir_files(&dir);
+    for dry_run in [false, true] {
+        let refused = send(0, dry_run);
+        assert!(!refused.ok && refused.result.is_none());
+        let error = refused.error.unwrap();
+        assert_eq!(error.code, ErrorCode::MovedOn);
+        assert_eq!(error.field.as_deref(), Some("newest_seen"));
+        assert_eq!(fs::read(&path).unwrap(), recorded);
+        assert_eq!(dir_files(&dir), files);
+    }
+    let second = send(1, false);
+    assert!(second.ok, "{:?}", second.error);
+    assert_eq!(second.result.unwrap().journal_entry, Some(2));
+}
+
+#[test]
 fn original_change_journal_stack_undo_and_dry_run() {
     use crate::change::{
         journal, undo, CommitState, EntryKind, JournalRequest, UndoAction, UndoRequest, UndoState,
@@ -1995,6 +2080,7 @@ fn original_change_journal_stack_undo_and_dry_run() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [20, 1, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -2019,6 +2105,7 @@ fn original_change_journal_stack_undo_and_dry_run() {
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [15, 15, 0], "radius": 3}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -2128,6 +2215,7 @@ fn original_undo_refuses_hand_edited_missing_symlink_and_original_file() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [10, 1, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -2238,6 +2326,7 @@ fn original_failed_attempt_and_dry_run_refuses_pending() {
             change_set: json!({
                 "operations": [{"op": "delete", "target": {"id": "FAIL-1/no-such-id"}}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -2273,6 +2362,7 @@ fn original_failed_attempt_and_dry_run_refuses_pending() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [0, 0, 0], "to": [5, 0, 0]}]
             }),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,
@@ -2314,6 +2404,7 @@ fn original_crash_recovery_rolls_back_pending_change_undo_accept_and_torn_line()
             &ReviseRequest {
                 set: orig.clone(),
                 change_set: cs.clone(),
+                newest_seen: None,
                 dry_run: false,
                 output: None,
                 allow_loss: false,
@@ -2357,6 +2448,7 @@ fn original_crash_recovery_rolls_back_pending_change_undo_accept_and_torn_line()
         &ReviseRequest {
             set: orig.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -2458,6 +2550,7 @@ fn original_accept_checks_newest_seen_blocks_undo_and_stamps_outputs_issued() {
                     "layer": "notes"
                 }]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -2663,6 +2756,7 @@ fn original_accept_checks_newest_seen_blocks_undo_and_stamps_outputs_issued() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [0, 0, 0], "to": [5, 0, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -2816,6 +2910,7 @@ fn original_dry_run_undo_and_accept_refuse_pending_and_never_write() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [10, 1, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -2836,6 +2931,7 @@ fn original_dry_run_undo_and_accept_refuse_pending_and_never_write() {
                 change_set: json!({
                     "operations": [{"op": "add_line", "from": [1, 2, 0], "to": [10, 2, 0]}]
                 }),
+                newest_seen: None,
                 dry_run: false,
                 output: None,
                 allow_loss: false,
@@ -2963,6 +3059,7 @@ fn original_recovery_cleanup_is_scoped_and_never_touches_bystanders() {
                 change_set: json!({
                     "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [10, 1, 0]}]
                 }),
+                newest_seen: None,
                 dry_run: false,
                 output: Some(shared_out.join("east-r1.dwg")),
                 allow_loss: false,
@@ -2993,6 +3090,7 @@ fn original_recovery_cleanup_is_scoped_and_never_touches_bystanders() {
                 change_set: json!({
                     "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [10, 1, 0]}]
                 }),
+                newest_seen: None,
                 dry_run: false,
                 output: None,
                 allow_loss: false,
@@ -3053,6 +3151,7 @@ fn original_journal_and_prune_refuse_symlinks_without_modifying_targets() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [5, 1, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -3079,6 +3178,7 @@ fn original_journal_and_prune_refuse_symlinks_without_modifying_targets() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [5, 1, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -3114,6 +3214,7 @@ fn original_journal_and_prune_refuse_symlinks_without_modifying_targets() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 2, 0], "to": [5, 2, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -3152,6 +3253,7 @@ fn original_cross_folder_output_stamps_issued_on_render_and_plot() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [2, 2, 0], "to": [12, 2, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(rev_dwg.clone()),
             allow_loss: false,
@@ -3264,6 +3366,7 @@ fn original_child_folder_output_stamps_issued_on_render_and_plot() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [2, 2, 0], "to": [12, 2, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(rev_dwg.clone()),
             allow_loss: false,
@@ -3370,6 +3473,7 @@ fn original_symlink_source_resolves_consistently_and_stamps_refuse_symlinks() {
         &ReviseRequest {
             set: sym_orig.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: false,
             output: Some(r1_dwg.clone()),
             allow_loss: false,
@@ -3408,6 +3512,7 @@ fn original_symlink_source_resolves_consistently_and_stamps_refuse_symlinks() {
             &ReviseRequest {
                 set: sym_orig.clone(),
                 change_set: cs.clone(),
+                newest_seen: None,
                 dry_run: false,
                 output: Some(r2_dwg.clone()),
                 allow_loss: false,
@@ -3438,6 +3543,7 @@ fn original_symlink_source_resolves_consistently_and_stamps_refuse_symlinks() {
         &ReviseRequest {
             set: sym_orig.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
             output: Some(r3_dwg.clone()),
             allow_loss: false,
@@ -3542,6 +3648,7 @@ fn original_undo_refuses_symlinked_output_subdirectory() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [10, 1, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(rev_dwg.clone()),
             allow_loss: false,
@@ -3600,6 +3707,7 @@ fn original_external_output_refuses_symlinked_ancestor_in_undo_and_stamps() {
         &ReviseRequest {
             set: orig.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: false,
             output: Some(r1_dwg.clone()),
             allow_loss: false,
@@ -3657,6 +3765,7 @@ fn original_external_output_refuses_symlinked_ancestor_in_undo_and_stamps() {
         &ReviseRequest {
             set: orig.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
             output: Some(r2_dwg),
             allow_loss: false,
@@ -3710,6 +3819,7 @@ fn original_recovery_verifies_undo_states_before_modifying_outputs() {
                 change_set: json!({
                     "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [10, 1, 0]}]
                 }),
+                newest_seen: None,
                 dry_run: false,
                 output: None,
                 allow_loss: false,
@@ -3774,6 +3884,7 @@ fn successive_revisions_accumulate_edits_and_stack_undo_restores_each_step() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [10, 1, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -3794,6 +3905,7 @@ fn successive_revisions_accumulate_edits_and_stack_undo_restores_each_step() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 5, 0], "to": [10, 5, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -3854,6 +3966,7 @@ fn expected_original_sha256_accepts_matching_hash_and_refuses_mismatch_even_with
         &ReviseRequest {
             set: orig.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: true,
@@ -3872,6 +3985,7 @@ fn expected_original_sha256_accepts_matching_hash_and_refuses_mismatch_even_with
         &ReviseRequest {
             set: orig.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -3914,6 +4028,7 @@ fn chained_revisions_on_damaged_original_preserve_original_decode_report_and_par
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [5, 5, 0], "to": [15, 5, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: true,
@@ -3937,6 +4052,7 @@ fn chained_revisions_on_damaged_original_preserve_original_decode_report_and_par
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [5, 15, 0], "to": [15, 15, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -3960,6 +4076,7 @@ fn chained_revisions_on_damaged_original_preserve_original_decode_report_and_par
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [5, 15, 0], "to": [15, 15, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: true,
@@ -4023,6 +4140,7 @@ fn standalone_output_revision_never_becomes_next_working_revision_base() {
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [10, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4043,6 +4161,7 @@ fn standalone_output_revision_never_becomes_next_working_revision_base() {
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [20, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(alt.clone()),
             allow_loss: false,
@@ -4063,6 +4182,7 @@ fn standalone_output_revision_never_becomes_next_working_revision_base() {
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [30, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4133,6 +4253,7 @@ fn passing_allow_loss_once_on_clean_original_does_not_lock_future_edits() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [8, 1, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: true,
@@ -4151,6 +4272,7 @@ fn passing_allow_loss_once_on_clean_original_does_not_lock_future_edits() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 3, 0], "to": [8, 3, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4202,6 +4324,7 @@ fn chained_revisions_preserve_original_decode_warnings() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 1, 0], "to": [10, 1, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4225,6 +4348,7 @@ fn chained_revisions_preserve_original_decode_warnings() {
             change_set: json!({
                 "operations": [{"op": "add_line", "from": [1, 5, 0], "to": [10, 5, 0]}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4270,6 +4394,7 @@ fn a_to_b_to_a_original_swap_does_not_chain_past_b_back_to_a() {
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [20, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(b_prep.clone()),
             allow_loss: false,
@@ -4311,6 +4436,7 @@ fn a_to_b_to_a_original_swap_does_not_chain_past_b_back_to_a() {
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [11, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4330,6 +4456,7 @@ fn a_to_b_to_a_original_swap_does_not_chain_past_b_back_to_a() {
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [21, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4353,6 +4480,7 @@ fn a_to_b_to_a_original_swap_does_not_chain_past_b_back_to_a() {
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [12, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4414,6 +4542,7 @@ fn legacy_journal_entry_without_standalone_output_never_becomes_working_revision
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [10, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4435,6 +4564,7 @@ fn legacy_journal_entry_without_standalone_output_never_becomes_working_revision
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [20, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(alt),
             allow_loss: false,
@@ -4453,6 +4583,7 @@ fn legacy_journal_entry_without_standalone_output_never_becomes_working_revision
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [22, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(issued_copy),
             allow_loss: false,
@@ -4471,6 +4602,7 @@ fn legacy_journal_entry_without_standalone_output_never_becomes_working_revision
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [25, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(sub_rev),
             allow_loss: false,
@@ -4543,6 +4675,7 @@ fn legacy_journal_entry_without_standalone_output_never_becomes_working_revision
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [30, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4604,6 +4737,7 @@ fn same_directory_symlink_alias_working_revision_chains_when_reopened_via_origin
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [10, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -4681,6 +4815,7 @@ fn same_directory_symlink_alias_working_revision_chains_when_reopened_via_origin
             change_set: json!({
                 "operations": [{"op": "add_circle", "center": [30, 10, 0], "radius": 2}]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,

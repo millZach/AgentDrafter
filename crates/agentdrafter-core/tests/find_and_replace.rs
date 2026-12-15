@@ -174,6 +174,7 @@ fn replace_text_whole_word_dry_run_apply_and_undo_across_set() {
         &ChangeRequest {
             set: dir.clone(),
             change_set: cs.clone(),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -218,6 +219,7 @@ fn replace_text_whole_word_dry_run_apply_and_undo_across_set() {
         &ChangeRequest {
             set: dir.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -290,6 +292,7 @@ fn replace_text_pattern_scopes_filters_and_shared_template_guards() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -331,6 +334,7 @@ fn replace_text_pattern_scopes_filters_and_shared_template_guards() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -355,6 +359,7 @@ fn replace_text_pattern_scopes_filters_and_shared_template_guards() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -380,6 +385,7 @@ fn replace_text_pattern_scopes_filters_and_shared_template_guards() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -424,6 +430,7 @@ fn set_attributes_updates_every_matching_insert_across_set() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -502,6 +509,7 @@ fn set_attributes_updates_every_matching_insert_across_set() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -553,6 +561,7 @@ fn replace_text_and_set_attributes_work_on_original_dwg() {
             }),
             output: Some(dir.join("LOOP-001.rev1.dwg")),
             allow_loss: false,
+            newest_seen: None,
             dry_run: false,
             expected_original_sha256: None,
             plot_style: None,

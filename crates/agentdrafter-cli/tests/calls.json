@@ -50,8 +50,8 @@
       "input": {}
     },
     "change": {
-      "args": ["change", "demo-set", "move.json"],
-      "input": {"set": "demo-set", "change_set": {"operations": [{"op": "move", "target": {"id": "DEMO-001/border"}, "by": [0.1, 0, 0]}]}}
+      "args": ["change", "demo-set", "move.json", "--newest-seen", "0"],
+      "input": {"set": "demo-set", "newest_seen": 0, "change_set": {"operations": [{"op": "move", "target": {"id": "DEMO-001/border"}, "by": [0.1, 0, 0]}]}}
     },
     "journal": {
       "args": ["journal", "demo-set"],
@@ -207,8 +207,8 @@
     {
       "command": "change",
       "after": "read",
-      "args": ["change", "demo-set/dwg/DEMO-003.dwg", "revise.json", "--output", "demo-set/dwg/DEMO-003.rev2.dwg"],
-      "input": {"set": "demo-set/dwg/DEMO-003.dwg", "change_set": {"operations": [{"op": "add_line", "from": [1, 1, 0], "to": [4, 1, 0]}]}, "output": "demo-set/dwg/DEMO-003.rev2.dwg"}
+      "args": ["change", "demo-set/dwg/DEMO-003.dwg", "revise.json", "--newest-seen", "2", "--output", "demo-set/dwg/DEMO-003.rev2.dwg"],
+      "input": {"set": "demo-set/dwg/DEMO-003.dwg", "newest_seen": 2, "change_set": {"operations": [{"op": "add_line", "from": [1, 1, 0], "to": [4, 1, 0]}]}, "output": "demo-set/dwg/DEMO-003.rev2.dwg"}
     },
     {
       "command": "accept",

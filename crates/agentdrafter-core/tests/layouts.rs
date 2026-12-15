@@ -728,6 +728,7 @@ fn apply(set: &Path, operations: Value) -> Reply<ChangeReport> {
         &ChangeRequest {
             set: set.to_owned(),
             change_set: json!({ "operations": operations }),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),

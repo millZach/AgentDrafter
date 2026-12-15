@@ -190,6 +190,7 @@ fn explode_insert_polyline_hatch_dimension_mleader_table_preserves_display_and_u
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -297,6 +298,7 @@ fn explode_refuses_locked_layer_and_primitive_objects() {
             change_set: json!({
                 "operations": [{ "op": "explode", "target": { "id": "LOOP-301/border" } }]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -315,6 +317,7 @@ fn explode_refuses_locked_layer_and_primitive_objects() {
             change_set: json!({
                 "operations": [{ "op": "explode", "target": { "id": "LOOP-301/plain-line" } }]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -344,6 +347,7 @@ fn explode_on_original_dwg_revises_insert_and_polyline_cleanly() {
                 ]
             }),
             output: None,
+            newest_seen: None,
             dry_run: false,
             allow_loss: false,
             expected_original_sha256: None,

@@ -504,6 +504,7 @@ objects:
                     {"op": "change", "target": {"id": "SH-01/title"}, "set": {"contents": "UPDATED SHEET"}}
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -608,6 +609,7 @@ fn revising_original_ascii_and_binary_dxf_preserves_format_and_supports_journal_
                         {"op": "add_line", "from": [10, 10, 0], "to": [50, 10, 0]}
                     ]
                 }),
+                newest_seen: None,
                 dry_run: false,
                 output: None,
                 allow_loss: false,
@@ -662,6 +664,7 @@ fn revising_original_ascii_and_binary_dxf_preserves_format_and_supports_journal_
                         {"op": "add_line", "from": [10, 20, 0], "to": [60, 20, 0]}
                     ]
                 }),
+                newest_seen: None,
                 dry_run: false,
                 output: None,
                 allow_loss: false,

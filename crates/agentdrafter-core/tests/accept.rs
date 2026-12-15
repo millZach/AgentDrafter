@@ -53,6 +53,7 @@ fn apply(set: &Path, change_set: Value) -> u64 {
         &ChangeRequest {
             set: set.to_owned(),
             change_set,
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -920,6 +921,7 @@ fn the_set_is_drawn_as_it_was_at_each_entry_and_pruned_entries_say_they_cannot_b
         &ChangeRequest {
             set: set.clone(),
             change_set: json!({"operations": [{"op": "nope"}]}),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),

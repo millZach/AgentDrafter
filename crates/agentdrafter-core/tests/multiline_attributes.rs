@@ -265,6 +265,7 @@ objects:
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(rev_dwg.clone()),
             allow_loss: false,
@@ -297,6 +298,7 @@ objects:
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
             output: None,
             allow_loss: false,

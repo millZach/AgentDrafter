@@ -640,6 +640,7 @@ objects:
         &ChangeRequest {
             set: dir.clone(),
             change_set,
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -767,6 +768,7 @@ objects:
         &ReviseRequest {
             set: orig_dwg.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
             output: Some(rev_out.clone()),
             allow_loss: false,

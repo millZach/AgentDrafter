@@ -50,6 +50,7 @@ fn apply(set: &Path, change_set: Value) -> Reply<ChangeReport> {
         &ChangeRequest {
             set: set.to_owned(),
             change_set,
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -61,6 +62,7 @@ fn dry_run(set: &Path, change_set: Value) -> Reply<ChangeReport> {
         &ChangeRequest {
             set: set.to_owned(),
             change_set,
+            newest_seen: None,
             dry_run: true,
         },
         &Settings::default(),
@@ -148,6 +150,74 @@ fn polyline_points(object: &Object) -> Vec<[f64; 3]> {
 
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+}
+
+fn guarded_move(set: &Path, seen: u64, dry_run: bool) -> Reply<ChangeReport> {
+    change_with(
+        &ChangeRequest {
+            set: set.to_owned(),
+            change_set: json!({"operations": [{
+                "op": "move", "target": {"id": "DEMO-001/border"}, "by": [0.1, 0, 0]
+            }]}),
+            newest_seen: Some(seen),
+            dry_run,
+        },
+        &Settings::default(),
+    )
+}
+
+#[test]
+fn change_checks_newest_seen_without_recording_a_refusal() {
+    let set = demo_set("newest-seen");
+    let journal = set.join(JOURNAL_FILE);
+    assert!(guarded_move(&set, 0, true).ok);
+    assert!(!journal.exists());
+    assert!(!set.join(LOCK_FILE).exists());
+    let first = guarded_move(&set, 0, false);
+    assert!(first.ok, "{:?}", first.error);
+    assert_eq!(first.result.unwrap().journal_entry, Some(1));
+
+    let before = snapshot(&set);
+    let recorded = fs::read(&journal).unwrap();
+    for dry_run in [false, true] {
+        for (seen, why) in [(0, "change set 1 came since"), (99, "no entry 99 yet")] {
+            let reply = guarded_move(&set, seen, dry_run);
+            assert!(!reply.ok && reply.result.is_none());
+            let error = reply.error.unwrap();
+            assert_eq!(error.code, ErrorCode::MovedOn);
+            assert_eq!(error.field.as_deref(), Some("newest_seen"));
+            assert!(error.message.contains(why), "{error:?}");
+            assert!(snapshot(&set) == before);
+            assert_eq!(fs::read(&journal).unwrap(), recorded);
+        }
+    }
+    assert!(guarded_move(&set, 1, true).ok);
+    let second = guarded_move(&set, 1, false);
+    assert!(second.ok, "{:?}", second.error);
+    assert_eq!(second.result.unwrap().journal_entry, Some(2));
+}
+
+#[test]
+fn only_one_concurrent_change_can_follow_the_same_newest_seen() {
+    let set = demo_set("concurrent-newest-seen");
+    let start = std::sync::Barrier::new(2);
+    let send = || {
+        start.wait();
+        guarded_move(&set, 0, false)
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let other = scope.spawn(send);
+        (send(), other.join().unwrap())
+    });
+    let (landed, refused) = if a.ok { (a, b) } else { (b, a) };
+    assert!(landed.ok && !refused.ok);
+    assert_eq!(landed.result.unwrap().journal_entry, Some(1));
+    assert_eq!(refused.error.unwrap().code, ErrorCode::MovedOn);
+    let report = agentdrafter_core::journal(&JournalRequest { set })
+        .result
+        .unwrap();
+    assert_eq!(report.entries.len(), 1);
+    assert_eq!(report.can_undo, [1]);
 }
 
 #[test]

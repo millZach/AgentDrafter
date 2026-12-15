@@ -43,6 +43,7 @@ fn revise_req(dwg: &Path, ops: Value) -> ReviseRequest {
     ReviseRequest {
         set: dwg.to_path_buf(),
         change_set: json!({ "operations": ops }),
+        newest_seen: None,
         dry_run: false,
         allow_loss: false,
         output: None,
@@ -56,6 +57,7 @@ fn change_req(set: &Path, ops: Value) -> ChangeRequest {
     ChangeRequest {
         set: set.to_path_buf(),
         change_set: json!({ "operations": ops }),
+        newest_seen: None,
         dry_run: false,
     }
 }

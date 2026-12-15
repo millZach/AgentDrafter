@@ -205,6 +205,7 @@ fn change_heading(set: &Path, heading: &str) -> u64 {
             change_set: json!({"operations": [
                 {"op": "change", "target": {"id": "SCHED-201/heading"}, "set": {"contents": heading}}
             ]}),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -553,6 +554,7 @@ fn a_change_set_on_sheets_of_two_rows_files_writes_each_and_undoes_byte_for_byte
                 {"op": "move", "target": {"id": "AREA-102/rows[1].objects[1]"}, "by": [1, 0, 0]},
                 {"op": "change", "target": {"id": "SCHED-201/heading"}, "set": {"contents": "AREA SHEETS"}},
             ]}),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -622,6 +624,7 @@ fn a_change_finds_a_tank_after_its_list_comment_and_undoes_byte_for_byte() {
             change_set: json!({"operations": [
                 {"op": "move", "target": {"id": "AREA-101/tank"}, "by": [1, 0, 0]}
             ]}),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -675,6 +678,7 @@ fn a_rows_rewrite_failure_leaves_another_files_operations_and_build_alone() {
                 {"op": "replace_text", "sheets": ["SCHED-201"], "in": ["text"],
                  "find": "AREA SHEET SCHEDULE", "replace": "NEW SCHEDULE"}
             ]}),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -726,6 +730,7 @@ fn a_sole_rows_files_rewrite_failure_is_reported_on_each_touched_sheet() {
                 {"op": "add_circle", "sheet": "AREA-101", "center": [5, 5, 0], "radius": 1},
                 {"op": "change", "target": {"id": "AREA-102/heading"}, "set": {"contents": "NEW"}}
             ]}),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),

@@ -347,6 +347,7 @@ fn drawing_set_wipeout_draw_order_text_to_front_and_undo() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -387,6 +388,7 @@ fn drawing_set_wipeout_draw_order_text_to_front_and_undo() {
                     { "op": "DR", "target": { "id": "DEMO-001/w-mask" }, "order": "front" }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -405,6 +407,7 @@ fn drawing_set_wipeout_draw_order_text_to_front_and_undo() {
                     { "op": "TEXTTOFRONT", "sheet": "DEMO-001", "which": "text" }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -476,6 +479,7 @@ objects:
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,
@@ -512,6 +516,7 @@ objects:
                     { "op": "TEXTTOFRONT", "which": "text" }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: None,
             allow_loss: false,

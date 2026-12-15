@@ -115,6 +115,10 @@ pub struct ChangeRequest {
     /// The change set, as plain data: `{"operations": [...]}`, with the
     /// sheets it fixes under `fixes`. Its schema is [`change_set_schema`].
     pub change_set: Value,
+    /// Refuse the change unless this is the journal's newest entry, 0 for
+    /// an empty journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_seen: Option<u64>,
     /// Report what the change set would do, and write nothing.
     #[serde(default)]
     pub dry_run: bool,
@@ -482,9 +486,9 @@ pub fn change(request: &ChangeRequest) -> Reply<ChangeReport> {
 /// did not; and not `ok`, with only an error, when the change set itself is
 /// wrong, such as an operation that does not exist, and nothing was done.
 ///
-/// Every change set but a dry run is recorded in the set's journal: one
-/// that landed in the same step as its files, and one that changed nothing
-/// as a failed attempt.
+/// A dry run or a refusal because `newest_seen` differs from the journal's
+/// newest entry records nothing. A change set that lands is recorded with
+/// its files, and one that fails to land as a failed attempt.
 ///
 /// An entry a commit that never finished left pending is rolled back first,
 /// and the reply says so under `rolled_back`.
@@ -525,7 +529,8 @@ fn land(
     // Read and replace the records under one lock. Even edits to different
     // sheets can rewrite the same rows file. A folder without set settings
     // must still give the normal read error without creating a lock file.
-    let (locked, rolled_back) = if !request.dry_run && set_file.is_file() {
+    let is_set = set_file.is_file();
+    let (locked, rolled_back) = if !request.dry_run && is_set {
         let lock = match journal::lock(&request.set) {
             Ok(lock) => lock,
             Err(error) => return Reply::from(Err(error)),
@@ -545,6 +550,15 @@ fn land(
     } else {
         (None, None)
     };
+    // A mismatch refuses the request before any attempt to apply it.
+    // In particular it must not advance the journal with a failed attempt.
+    if let Some(seen) = request.newest_seen.filter(|_| is_set) {
+        if let Err(error) = journal::read_entries(&request.set)
+            .and_then(|entries| check_change_base(&entries, seen))
+        {
+            return Reply::from(Err(error)).after(rolled_back);
+        }
+    }
     let mut guided = match guides::prepare(request, settings) {
         Ok(guided) => guided,
         Err(error) => return Reply::from(Err(error)).after(rolled_back),
@@ -578,6 +592,42 @@ fn land(
     .after(rolled_back)
 }
 
+/// Both a drawing set and an original use the last journal entry, including
+/// failed attempts and undos, as the base of a guarded change.
+fn check_change_base(entries: &[Entry], seen: u64) -> Result<(), Error> {
+    let newest = entries.last().map_or(0, |e| e.entry);
+    if seen == newest {
+        return Ok(());
+    }
+    let message = if seen > newest {
+        format!(
+            "the journal has no entry {seen} yet, its newest entry is {newest}: look at the \
+             journal as it is, then send the change set again; nothing was changed"
+        )
+    } else {
+        let since: Vec<String> = entries
+            .iter()
+            .filter(|e| e.entry > seen)
+            .map(|e| {
+                let kind = match e.kind {
+                    EntryKind::ChangeSet => "change set",
+                    EntryKind::FailedAttempt => "failed attempt",
+                    EntryKind::Undo => "undo",
+                    EntryKind::Accept => "accept",
+                    EntryKind::Discard => "discard",
+                };
+                format!("{kind} {}", e.entry)
+            })
+            .collect();
+        format!(
+            "the journal has moved on since entry {seen}, the newest the change was asked to \
+             follow: {} came since. Look at them, then send the change set again; nothing was changed",
+            since.join(", ")
+        )
+    };
+    Err(Error::new(ErrorCode::MovedOn, message).at_field("newest_seen"))
+}
+
 /// A change set applied in memory to a drawing set as it is, for a
 /// preview: what its dry run reports, the set's files as it would leave
 /// them, and each object it would add, change or delete on each sheet it
@@ -607,6 +657,7 @@ pub(crate) fn preview(
     let request = ChangeRequest {
         set: set.to_owned(),
         change_set: change_set.clone(),
+        newest_seen: None,
         dry_run: true,
     };
     let mut kept = apply::Kept::default();

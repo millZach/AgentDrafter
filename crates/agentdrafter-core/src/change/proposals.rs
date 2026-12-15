@@ -326,6 +326,7 @@ fn propose_inner(
     let dry = ChangeRequest {
         set: folder.clone(),
         change_set: request.change_set.clone(),
+        newest_seen: None,
         dry_run: true,
     };
     let mut attempt = 0;
@@ -560,6 +561,7 @@ fn keep_inner(
     let change = ChangeRequest {
         set: folder.clone(),
         change_set: proposal.change_set,
+        newest_seen: None,
         dry_run: false,
     };
     let reply = land(&change, settings, Some(&keeping));
@@ -798,6 +800,7 @@ mod tests {
             &ChangeRequest {
                 set: set.to_owned(),
                 change_set,
+                newest_seen: None,
                 dry_run: false,
             },
             &Settings::default(),

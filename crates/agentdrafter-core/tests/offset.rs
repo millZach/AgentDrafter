@@ -143,6 +143,7 @@ fn offset_all_six_curve_kinds_builds_draws_and_undoes() {
         &ChangeRequest {
             set: dir.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -234,6 +235,7 @@ fn offset_erase_source_snapped_side_and_refusals() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -268,6 +270,7 @@ fn offset_erase_source_snapped_side_and_refusals() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -293,6 +296,7 @@ fn offset_erase_source_snapped_side_and_refusals() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -348,6 +352,7 @@ fn offset_works_on_original_dwg() {
             }),
             output: Some(dir.join("PNL-001.rev1.dwg")),
             allow_loss: false,
+            newest_seen: None,
             dry_run: false,
             expected_original_sha256: None,
             plot_style: None,

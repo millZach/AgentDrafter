@@ -629,6 +629,7 @@ fn a_change_sets_reply_carries_the_failed_checks_for_the_sheets_it_landed_on() {
             &ChangeRequest {
                 set: set.clone(),
                 change_set: change_set.clone(),
+                newest_seen: None,
                 dry_run,
             },
             &Settings::default(),
@@ -788,6 +789,7 @@ fn the_journal_and_undo_leave_the_checker_reading_the_sets_files() {
                 {"op": "add_text", "sheet": "DEMO-002", "contents": "OFF THE EDGE",
                  "position": [16.5, 5, 0], "height": 0.2, "style": "notes", "layer": "notes"},
             ]}),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),

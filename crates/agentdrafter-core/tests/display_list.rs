@@ -522,6 +522,7 @@ fn with_values_the_set_as_it_was_at_an_entry_says_where_each_value_was_written()
             &ChangeRequest {
                 set: set.clone(),
                 change_set,
+                newest_seen: None,
                 dry_run: false,
             },
             &Settings::default(),

@@ -94,6 +94,7 @@ fn change(set: &Path, change_set: Value) -> Reply<ChangeReport> {
         &ChangeRequest {
             set: set.to_owned(),
             change_set,
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),

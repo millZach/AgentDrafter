@@ -366,6 +366,7 @@ fn drawing_set_revcloud_around_transforms_and_undo() {
         &ChangeRequest {
             set: dir.clone(),
             change_set: change_doc,
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -427,6 +428,7 @@ fn drawing_set_revcloud_around_transforms_and_undo() {
         &ChangeRequest {
             set: dir.clone(),
             change_set: transform_doc,
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -583,6 +585,7 @@ fn around_refusal_cases_in_drawing_set() {
             &ChangeRequest {
                 set: dir.clone(),
                 change_set: doc,
+                newest_seen: None,
                 dry_run: true,
             },
             &settings,

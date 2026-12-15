@@ -547,6 +547,7 @@ rows:
                     { "op": "move", "target": { "id": "S-001/border" }, "by": [5, 0, 0] }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,

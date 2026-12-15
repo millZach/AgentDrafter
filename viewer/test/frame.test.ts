@@ -43,6 +43,7 @@ import {
   originWords,
   readCurrentLayer,
   checkAgainOffered,
+  changeInputFor,
   previewButton,
   previewStep,
   previewSummary,
@@ -237,6 +238,14 @@ test('nothing is picked or started on a preview, nor on its drawing once it ends
   assert.equal(onPreviewDrawing(false, { preview: false }, { preview: {} }), true);
   assert.equal(onPreviewDrawing(false, { preview: false }, {}), false);
   assert.equal(onPreviewDrawing(false, null, null), false);
+});
+
+test('Change all sends the preview entry alongside the change set, while direct edits omit it', () => {
+  const set = 'demo-set';
+  const change_set = { operations: [{ op: 'move', target: { id: 'DEMO-001/border' }, by: [0.1, 0, 0] }] };
+  assert.deepEqual(changeInputFor(set, change_set, 0), { set, change_set, newest_seen: 0 });
+  assert.deepEqual(changeInputFor(set, change_set, 7), { set, change_set, newest_seen: 7 });
+  assert.deepEqual(changeInputFor(set, change_set), { set, change_set });
 });
 
 test('Change all waits for a preview drawn again once a change lands', () => {
