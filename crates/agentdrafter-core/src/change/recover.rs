@@ -87,7 +87,16 @@ pub(crate) fn recover(folder: &Path) -> Result<Option<RolledBack>, Error> {
     if pending(&read.entries).is_none() && read.torn.is_none() {
         return Ok(None);
     }
-    let _lock = lock(folder).map_err(|e| cannot(folder, None, &e.message))?;
+    let locked = lock(folder).map_err(|e| cannot(folder, None, &e.message))?;
+    recover_locked(folder, &locked)
+}
+
+/// Recheck the journal after acquiring the lock. A commit may have finished
+/// or stopped while the caller waited.
+pub(super) fn recover_locked(
+    folder: &Path,
+    _locked: &fs::File,
+) -> Result<Option<RolledBack>, Error> {
     let Some(read) = read_journal_file(folder)? else {
         return Ok(None);
     };

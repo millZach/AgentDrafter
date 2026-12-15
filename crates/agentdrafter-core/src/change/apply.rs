@@ -710,16 +710,11 @@ pub(super) struct Kept {
     pub objects: Vec<ObjectChanged>,
 }
 
-/// Context for a guided change set applied under the set's journal lock.
-pub(super) struct GuidedRun<'a> {
-    pub guided: &'a mut super::guides::Guided,
-    pub locked: Option<&'a fs::File>,
-}
-
 /// Applies the change set. `attempted` is given what it did to its sheets
 /// before its files are put in place, so a commit that fails is recorded as
 /// a failed attempt with the sheets it touched. A dry run gives `kept`
 /// what it would write, when it is asked for.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
     request: &ChangeRequest,
     settings: &Settings,
@@ -727,7 +722,8 @@ pub(super) fn apply(
     kept: Option<&mut Kept>,
     keeping: Option<&Keeping>,
     whole: bool,
-    mut guided: Option<GuidedRun<'_>>,
+    mut guided: Option<&mut super::guides::Guided>,
+    locked: Option<&fs::File>,
 ) -> Result<ChangeReport, Error> {
     let files = SetFiles::load(&request.set)?;
     let change_set = read_change_set(&request.change_set, files.units)?;
@@ -1037,10 +1033,10 @@ pub(super) fn apply(
     // Check against the guide's expected operation using the exact outcomes
     // about to commit, while the journal lock is held, so the journal mark's
     // `completes` and the reply's `guide` always agree.
-    let guide_checked = guided.as_mut().map(|run| {
-        let checked = super::guides::checked_outcomes(run.guided, landed.len(), &operations);
+    let guide_checked = guided.as_deref_mut().map(|guide| {
+        let checked = super::guides::checked_outcomes(guide, landed.len(), &operations);
         if !request.dry_run {
-            super::guides::mark_completes(run.guided, checked.completes);
+            super::guides::mark_completes(guide, checked.completes);
         }
         checked
     });
@@ -1084,10 +1080,8 @@ pub(super) fn apply(
                 .collect(),
         };
         *attempted = Some(landing.clone());
-        let recorded_cs = guided
-            .as_ref()
-            .map_or(&request.change_set, |run| &run.guided.request.change_set);
-        let entry = match guided.as_ref().and_then(|run| run.locked) {
+        let recorded_cs = guided.map_or(&request.change_set, |guide| &guide.request.change_set);
+        let entry = match locked {
             Some(lock) => commit_change_set_locked(
                 &files.folder,
                 lock,

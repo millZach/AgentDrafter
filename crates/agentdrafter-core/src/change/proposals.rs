@@ -333,7 +333,7 @@ fn propose_inner(
         let before = proposal_base(folder)?;
         super::guides::check_mark(folder, &request.change_set)?;
         // As `keep` would land it: on every sheet it reaches or on none.
-        let would = apply::apply(&dry, settings, &mut None, None, None, true, None);
+        let would = apply::apply(&dry, settings, &mut None, None, None, true, None, None);
         after_validate(attempt);
 
         // Even an error can come from reading files across two entries.

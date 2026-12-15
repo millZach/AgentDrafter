@@ -869,20 +869,24 @@ fn an_undo_is_worked_out_and_committed_holding_the_lock_so_no_change_set_lands_b
         !landed_between,
         "no change set lands between an undo's working out and its commit"
     );
-    // It waited for the lock, then found the undo pending, and changed
-    // nothing.
-    let refused = handle.join().unwrap();
-    assert_eq!(refused.error.unwrap().code, ErrorCode::RollbackFailed);
-    assert_eq!(fs::read(&template).unwrap(), as_first_left);
-
-    // The next command rolls the undo back, and loses nothing.
-    let reply = command("journal", json!({"set": &set}));
+    // The waiting change finds the interrupted undo under the lock, rolls
+    // it back and lands on the files the first change set left.
+    let reply = handle.join().unwrap();
+    assert!(reply.ok, "{:?}", reply.error);
     let rolled = reply.rolled_back.unwrap();
     assert_eq!(rolled.kind, Some(EntryKind::Undo));
+    assert_eq!(rolled.entry, Some(2));
     assert!(rolled.files.is_empty(), "the undo had replaced nothing");
+    assert_eq!(reply.result.unwrap().journal_entry, Some(3));
+    assert_ne!(fs::read(&template).unwrap(), as_first_left);
+    let back = undo(&UndoRequest {
+        set: set.clone(),
+        change_set: 3,
+        newest_seen: None,
+        dry_run: false,
+    });
+    assert!(back.ok, "{:?}", back.error);
     assert_eq!(fs::read(&template).unwrap(), as_first_left);
-    // The other change set, sent again, lands.
-    lands(&set, &other);
 }
 
 #[test]

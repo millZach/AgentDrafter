@@ -64,7 +64,7 @@ use crate::check::{check_with, CheckReport, CheckRequest};
 use crate::description::{parse_mark, MarkFailure};
 use crate::error::{Error, ErrorCode};
 use crate::reply::Reply;
-use crate::set::Notice;
+use crate::set::{Notice, SET_SETTINGS_FILE};
 use crate::settings::Settings;
 use crate::units::Unit;
 
@@ -489,7 +489,13 @@ pub fn change(request: &ChangeRequest) -> Reply<ChangeReport> {
 /// An entry a commit that never finished left pending is rolled back first,
 /// and the reply says so under `rolled_back`.
 pub fn change_with(request: &ChangeRequest, settings: &Settings) -> Reply<ChangeReport> {
-    match recover(&request.set) {
+    let recovery = if !request.set.join(SET_SETTINGS_FILE).is_file() {
+        // Even a leftover journal is no reason to lock a non-set folder.
+        Ok(None)
+    } else {
+        recover(&request.set)
+    };
+    match recovery {
         Ok(rolled_back) => change_set(request, settings).after(rolled_back),
         Err(error) => Reply::from(Err(error)),
     }
@@ -507,29 +513,41 @@ fn land(
     settings: &Settings,
     keeping: Option<&journal::Keeping>,
 ) -> Reply<ChangeReport> {
-    // A change set sent for a guide's step holds the journal lock across
-    // working out the step's expected outcome, applying the change set and
-    // committing it, so no concurrent edit can move a snap target between the
-    // check and the commit.
-    let locked = if !request.dry_run && request.change_set.get("guide").is_some() {
-        if let Err(error) =
-            crate::description::read_set_settings(&request.set.join(crate::set::SET_SETTINGS_FILE))
-        {
+    let set_file = request.set.join(SET_SETTINGS_FILE);
+    if !request.dry_run && request.change_set.get("guide").is_some() {
+        if let Err(error) = crate::description::read_set_settings(&set_file) {
             return Reply::from(Err(error));
         }
         if let Err(error) = guides::check_mark(&request.set, &request.change_set) {
             return Reply::from(Err(error));
         }
-        match journal::lock(&request.set) {
-            Ok(lock) => Some(lock),
+    }
+    // Read and replace the records under one lock. Even edits to different
+    // sheets can rewrite the same rows file. A folder without set settings
+    // must still give the normal read error without creating a lock file.
+    let (locked, rolled_back) = if !request.dry_run && set_file.is_file() {
+        let lock = match journal::lock(&request.set) {
+            Ok(lock) => lock,
             Err(error) => return Reply::from(Err(error)),
+        };
+        let rolled_back = match recover::recover_locked(&request.set, &lock) {
+            Ok(rolled_back) => rolled_back,
+            Err(error) => return Reply::from(Err(error)),
+        };
+        if let Some(keeping) = keeping {
+            if let Err(error) = journal::read_entries(&request.set)
+                .and_then(|entries| proposals::refuse_ended(&entries, keeping.proposal))
+            {
+                return Reply::from(Err(error)).after(rolled_back);
+            }
         }
+        (Some(lock), rolled_back)
     } else {
-        None
+        (None, None)
     };
     let mut guided = match guides::prepare(request, settings) {
         Ok(guided) => guided,
-        Err(error) => return Reply::from(Err(error)),
+        Err(error) => return Reply::from(Err(error)).after(rolled_back),
     };
     let req = guided.as_ref().map_or(request, |g| &g.request).clone();
     let mut attempted = None;
@@ -540,16 +558,13 @@ fn land(
         None,
         keeping,
         keeping.is_some(),
-        guided.as_mut().map(|guided| apply::GuidedRun {
-            guided,
-            locked: locked.as_ref(),
-        }),
+        guided.as_mut(),
+        locked.as_ref(),
     );
-    drop(locked);
     let req = guided.as_ref().map_or(request, |g| &g.request);
-    journal::record_failed_attempt(req, &mut outcome, attempted, keeping);
-    // Once the change set and its journal entry are written, the checker
-    // reads the sheets it landed on back from the saved files.
+    journal::record_failed_attempt(req, &mut outcome, attempted, keeping, locked.as_ref());
+    // The checker reads the saved files and may itself need the journal lock.
+    drop(locked);
     if let Ok(report) = &mut outcome {
         report.checks = checks(req, report, settings);
     }
@@ -560,6 +575,7 @@ fn land(
         }
         outcome => Reply::from(outcome),
     }
+    .after(rolled_back)
 }
 
 /// A change set applied in memory to a drawing set as it is, for a
@@ -601,6 +617,7 @@ pub(crate) fn preview(
         Some(&mut kept),
         None,
         whole,
+        None,
         None,
     )?;
     Ok(Previewed {

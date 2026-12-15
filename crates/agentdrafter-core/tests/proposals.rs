@@ -9,10 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agentdrafter_core::{
-    build_set_with, change_with, discard, journal, keep_with, proposals, propose_with, undo,
-    ChangeRequest, DiscardRequest, EntryKind, ErrorCode, Interface, JournalReport, JournalRequest,
-    KeepRequest, ProposalsReport, ProposalsRequest, ProposeRequest, SetBuildRequest, Settings,
-    UndoRequest, JOURNAL_FILE, LOCK_FILE, PROPOSALS_FOLDER,
+    build_set_with, change_with, discard, journal, keep_with, proposals, propose_with, read_dwg,
+    undo, ChangeRequest, DiscardRequest, EntryKind, ErrorCode, Interface, JournalReport,
+    JournalRequest, KeepRequest, ProposalsReport, ProposalsRequest, ProposeRequest,
+    SetBuildRequest, Settings, UndoRequest, JOURNAL_FILE, LOCK_FILE, PROPOSALS_FOLDER,
 };
 use agentdrafter_core::{display_list_with, DisplayListRequest};
 use serde_json::{json, Value};
@@ -266,6 +266,47 @@ fn a_proposal_is_recorded_listed_kept_and_another_discarded() {
         [1],
         "a kept proposal is undone as any change set"
     );
+}
+
+#[test]
+fn concurrent_keeps_on_different_sheets_preserve_both_rows_and_dwgs() {
+    let set = demo_set("concurrent-keeps");
+    let edits = [("DEMO-001", "first"), ("DEMO-002", "second")];
+    let proposals = edits.map(|(sheet, id)| {
+        let mut change = add_circle(sheet);
+        change["operations"][0]["id"] = json!(id);
+        propose(&set, change, None)
+    });
+    let start = std::sync::Barrier::new(2);
+    let run = |proposal| {
+        start.wait();
+        let reply = keep(&set, proposal);
+        assert!(reply.ok, "{:?}", reply.error);
+        reply.result.unwrap().change.journal_entry.unwrap()
+    };
+    let entries = std::thread::scope(|scope| {
+        let a = scope.spawn(|| run(proposals[0]));
+        let b = scope.spawn(|| run(proposals[1]));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+
+    let journal = journal_of(&set);
+    assert_eq!(journal.can_undo, [1, 2]);
+    let rows = fs::read_to_string(set.join("rows.yaml")).unwrap();
+    for (i, (sheet, id)) in edits.into_iter().enumerate() {
+        let recorded = &journal.entries[entries[i] as usize - 1].recorded;
+        assert_eq!(recorded.proposal, Some(proposals[i]));
+        assert_eq!(recorded.landed_on, [sheet]);
+        let row = rows.split_once(&format!("- sheet: {sheet}")).unwrap().1;
+        let row = row.split("- sheet: ").next().unwrap();
+        assert!(row.contains(&format!("id: {id}")), "{row}");
+        let drawing = read_dwg(&set.join(format!("dwg/{sheet}.dwg"))).unwrap();
+        let expected = format!("{sheet}/{id}");
+        assert!(drawing
+            .ids_and_names
+            .iter()
+            .any(|object| object.id.as_ref() == Some(&expected)));
+    }
 }
 
 #[test]
