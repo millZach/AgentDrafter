@@ -40,6 +40,7 @@ A change set's entry, an undo's and an accept's are **written ahead** of their f
 | `failed_on` | The sheets it failed on, each with the error's code and message. |
 | `error` | Why a failed attempt refused whole did nothing: the error's code, message and field. |
 | `files` | Each file the change set or the undo wrote: its path, relative to the set's folder, and the SHA-256 of its bytes `before` and `after`, `null` where there was no file. |
+| `rows_folders` | For each folder named in `rows`, the rows file names it gave when this entry landed, in order. Looking back uses that list. Older entries without it read the folder from disk. |
 | `folders_made` | The folders the change set made for its files, such as the output folder of a set never built. |
 | `undid` | The change sets an undo undid, the newest first. |
 | `pruned` | The change sets whose undo states were pruned when this one landed. |

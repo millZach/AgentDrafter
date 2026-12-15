@@ -10,6 +10,7 @@
 //! strict YAML as a sheet description, and `docs/drawing-set.md` sets them
 //! out.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -437,7 +438,7 @@ pub(crate) fn read_rows_files_in(
     folder: &Path,
     settings: &SetSettings,
 ) -> Result<Vec<RowsFile>, Error> {
-    rows_paths(folder, settings)?
+    rows_paths_in(files, folder, settings)?
         .into_iter()
         .map(|found| read_rows_file_in(files, found))
         .collect()
@@ -464,6 +465,16 @@ pub(crate) fn read_rows_file_in(files: &dyn ReadFiles, found: RowsPath) -> Resul
 /// path that leads outside the set's folder or through a link. The error
 /// names the path in the settings, even for a file found in a folder.
 pub(crate) fn rows_paths(folder: &Path, settings: &SetSettings) -> Result<Vec<RowsPath>, Error> {
+    rows_paths_in(&Disk, folder, settings)
+}
+
+/// As [`rows_paths`], using the folder listings recorded at a journal
+/// entry when reading the set as it was then.
+pub(crate) fn rows_paths_in(
+    files: &dyn ReadFiles,
+    folder: &Path,
+    settings: &SetSettings,
+) -> Result<Vec<RowsPath>, Error> {
     // Keep each identity so comparing a new path doesn't reopen earlier files.
     struct Reached<'a> {
         rows: RowsPath,
@@ -493,14 +504,32 @@ pub(crate) fn rows_paths(folder: &Path, settings: &SetSettings) -> Result<Vec<Ro
             )));
         }
         plain_in_set(folder, &named.written).map_err(place)?;
-        let members = if path.is_dir() {
-            let members = folder_members(&path, &named.written).map_err(|e| {
+        let listed;
+        let names = if let Some(recorded) = files.rows_folder(&path) {
+            // A journal, like the settings, can be edited by hand. Only a
+            // bare file name can be joined onto the folder.
+            if let Some(name) = recorded.iter().find(|name| {
+                !is_rows_file_name(name) || Path::new(name).file_name() != Some(name.as_ref())
+            }) {
+                return Err(place(Error::new(
+                    ErrorCode::BadValue,
+                    format!("the journal lists an invalid rows file name `{name}`"),
+                )));
+            }
+            Some(recorded)
+        } else if path.is_dir() {
+            listed = folder_members(&path).map_err(|e| {
                 place(Error::new(
                     ErrorCode::ReadFailed,
                     format!("could not list the folder `{}`: {e}", named.written),
                 ))
             })?;
-            if members.is_empty() {
+            Some(listed.as_slice())
+        } else {
+            None
+        };
+        let members = if let Some(names) = names {
+            if names.is_empty() {
                 return Err(place(Error::new(
                     ErrorCode::BadValue,
                     format!(
@@ -510,8 +539,11 @@ pub(crate) fn rows_paths(folder: &Path, settings: &SetSettings) -> Result<Vec<Ro
                     ),
                 )));
             }
-            for (written, _) in &members {
-                plain_in_set(folder, written).map_err(place)?;
+            let mut members = Vec::with_capacity(names.len());
+            for name in names {
+                let written = format!("{}/{name}", named.written);
+                plain_in_set(folder, &written).map_err(place)?;
+                members.push((written, path.join(name)));
             }
             members
         } else {
@@ -591,10 +623,32 @@ fn plain_in_set(folder: &Path, written: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// The rows file names each folder gives now, for the journal. A failed
+/// attempt can name a folder that cannot be listed.
+pub(crate) fn rows_folders_of(
+    folder: &Path,
+    settings: &SetSettings,
+) -> BTreeMap<String, Vec<String>> {
+    let mut folders = BTreeMap::new();
+    for named in &settings.rows {
+        let path = folder.join(&named.written);
+        let relative = relative_to(folder, &path);
+        if relative.split('/').next() == Some("..")
+            || plain_in_set(folder, &named.written).is_err()
+            || !path.is_dir()
+        {
+            continue;
+        }
+        if let Ok(names) = folder_members(&path) {
+            folders.insert(relative, names);
+        }
+    }
+    folders
+}
+
 /// Lists the `.yaml` and `.yml` files directly in `path` in any letter case,
-/// in the byte order of their names. Each has its path in the set under
-/// `written` and its path on disk. Skips names that are not Unicode.
-fn folder_members(path: &Path, written: &str) -> std::io::Result<Vec<(String, PathBuf)>> {
+/// in the byte order of their names. Skips names that are not Unicode.
+fn folder_members(path: &Path) -> std::io::Result<Vec<String>> {
     let mut names: Vec<String> = Vec::new();
     for entry in fs::read_dir(path)? {
         let entry = entry?;
@@ -607,10 +661,7 @@ fn folder_members(path: &Path, written: &str) -> std::io::Result<Vec<(String, Pa
         }
     }
     names.sort_unstable();
-    Ok(names
-        .into_iter()
-        .map(|name| (format!("{written}/{name}"), path.join(&name)))
-        .collect())
+    Ok(names)
 }
 
 /// Reads the rows of the drawing set whose folder is `folder` and whose

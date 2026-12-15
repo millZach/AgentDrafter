@@ -10,9 +10,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agentdrafter_core::{
-    build_set_with, change_with, plot_set_with, plot_with, query_with, undo, Answer, ChangeRequest,
-    ErrorCode, PageFrom, PlotRequest, PlotSetRequest, Query, QueryRequest, Reply, Selection,
-    SetBuildRequest, SetReport, Settings, SourceKind, UndoRequest,
+    build_set_with, change_with, display_list, plot_set_with, plot_with, query_with, undo, Answer,
+    ChangeRequest, DisplayListRequest, ErrorCode, PageFrom, PlotRequest, PlotSetRequest, Query,
+    QueryRequest, Reply, Selection, SetBuildRequest, SetReport, Settings, SourceKind, UndoRequest,
+    JOURNAL_FILE,
 };
 use serde_json::json;
 
@@ -166,6 +167,12 @@ fn a_list_of_rows_files_builds_each_files_rows_in_turn() {
     assert_eq!(sheets(&built(&set)), ["SCHED-201", "AREA-101", "AREA-102"]);
 }
 
+const EXTRA_ROWS: &str = "rows:
+  - sheet: EXTRA-1
+    template: templates/schedule.yaml
+    values: {TITLE: EXTRA, DWG_NO: EXTRA-1, REV: '0', COVERS: NONE}
+";
+
 #[test]
 fn a_folder_of_rows_files_builds_the_same_set_as_the_list_of_them() {
     let set = two_kinds("folder");
@@ -185,13 +192,106 @@ fn a_folder_of_rows_files_builds_the_same_set_as_the_list_of_them() {
 
     // A folder and a list mixed.
     fs::create_dir_all(set.join("more")).unwrap();
-    fs::write(
-        set.join("more/extra.yaml"),
-        "rows:\n  - {sheet: EXTRA-1, template: templates/schedule.yaml, values: {TITLE: EXTRA, DWG_NO: EXTRA-1, REV: '0', COVERS: NONE}}\n",
-    )
-    .unwrap();
+    fs::write(set.join("more/extra.yaml"), EXTRA_ROWS).unwrap();
     rows_are(&set, "[more, rows/schedules.yaml]");
     assert_eq!(sheets(&built(&set)), ["EXTRA-1", "SCHED-201"]);
+}
+
+/// Changes a value in rows/schedules.yaml and returns the entry it landed in.
+fn change_heading(set: &Path, heading: &str) -> u64 {
+    let reply = change_with(
+        &ChangeRequest {
+            set: set.to_owned(),
+            change_set: json!({"operations": [
+                {"op": "change", "target": {"id": "SCHED-201/heading"}, "set": {"contents": heading}}
+            ]}),
+            dry_run: false,
+        },
+        &Settings::default(),
+    );
+    assert!(reply.ok, "{:#?}", reply.error);
+    let report = reply.result.unwrap();
+    assert_eq!(report.landed, 1);
+    report.journal_entry.unwrap()
+}
+
+#[test]
+fn a_rows_file_added_later_cannot_change_or_break_an_old_entry() {
+    for (test, folder) in [
+        ("history", "rows"),
+        ("history-dot", "./rows"),
+        ("history-parent", "rows/../rows"),
+    ] {
+        let set = two_kinds(test);
+        rows_are(&set, folder);
+        assert_eq!(change_heading(&set, "FIRST"), 1);
+        let journal = fs::read_to_string(set.join(JOURNAL_FILE)).unwrap();
+        let entry: serde_json::Value =
+            serde_json::from_str(journal.lines().next().unwrap()).unwrap();
+        assert_eq!(
+            entry["rows_folders"],
+            json!({"rows": ["areas.yaml", "schedules.yaml"]})
+        );
+
+        let extra = set.join("rows/extra.yaml");
+        fs::write(&extra, EXTRA_ROWS).unwrap();
+        let mut request = DisplayListRequest::new(&set);
+        request.sheet = Some("EXTRA-1".into());
+        assert_eq!(display_list(&request).unwrap().sheet, "EXTRA-1");
+        request.entry = Some(1);
+        let error = display_list(&request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnknownName);
+        assert_eq!(error.field.as_deref(), Some("sheet"));
+
+        request.sheet = Some("SCHED-201".into());
+        let first = display_list(&request).unwrap();
+        assert_eq!(first.sheets, ["AREA-101", "AREA-102", "SCHED-201"]);
+        assert!(!first.display_list.items.is_empty());
+        fs::write(extra, "rows: [").unwrap();
+        assert_eq!(display_list(&request).unwrap(), first);
+    }
+}
+
+#[test]
+fn a_deleted_rows_file_is_drawn_from_the_next_changes_undo_state() {
+    let set = two_kinds("history-deleted");
+    rows_are(&set, "rows");
+    fs::remove_file(set.join("rows/areas.yaml")).unwrap();
+    assert_eq!(change_heading(&set, "FIRST"), 1);
+    let mut request = DisplayListRequest::new(&set);
+    request.sheet = Some("SCHED-201".into());
+    request.entry = Some(1);
+    let first = display_list(&request).unwrap();
+
+    fs::write(set.join("rows/extra.yaml"), EXTRA_ROWS).unwrap();
+    assert_eq!(change_heading(&set, "SECOND"), 2);
+    request.entry = Some(2);
+    let second = display_list(&request).unwrap();
+    assert_eq!(second.sheets, ["EXTRA-1", "SCHED-201"]);
+    assert_ne!(second.display_list, first.display_list);
+
+    request.entry = Some(1);
+    fs::remove_file(set.join("rows/schedules.yaml")).unwrap();
+    assert_eq!(display_list(&request).unwrap(), first);
+    // Even the folder can be gone. Its list is entry 1's, not entry 2's.
+    fs::remove_dir_all(set.join("rows")).unwrap();
+    assert_eq!(display_list(&request).unwrap(), first);
+}
+
+#[test]
+fn named_files_need_no_snapshot_and_legacy_entries_still_list_the_folder() {
+    let set = two_kinds("history-legacy");
+    assert_eq!(change_heading(&set, "FIRST"), 1);
+    let journal = fs::read_to_string(set.join(JOURNAL_FILE)).unwrap();
+    assert!(!journal.contains("rows_folders"));
+
+    // The same two files named by folder, with a pre-#195 entry.
+    rows_are(&set, "rows");
+    fs::write(set.join("rows/extra.yaml"), EXTRA_ROWS).unwrap();
+    let mut request = DisplayListRequest::new(&set);
+    request.entry = Some(1);
+    request.sheet = Some("EXTRA-1".into());
+    assert_eq!(display_list(&request).unwrap().sheet, "EXTRA-1");
 }
 
 #[test]

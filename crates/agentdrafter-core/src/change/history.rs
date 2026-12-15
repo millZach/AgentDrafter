@@ -39,15 +39,17 @@ pub(crate) struct FilesAsOf {
     /// Each file a later entry wrote, by its path relative to the set's
     /// folder: its bytes then, or none when there was no file.
     files: BTreeMap<String, Option<Vec<u8>>>,
+    /// The rows file names in each folder at the requested entry.
+    rows_folders: BTreeMap<String, Vec<String>>,
 }
 
 impl FilesAsOf {
     /// The set in `folder` as it was just after its journal's entry
     /// `entry`.
     pub(crate) fn read(folder: &Path, entry: u64) -> Result<FilesAsOf, Error> {
-        let entries = read_entries(folder)?;
+        let mut entries = read_entries(folder)?;
         let newest = entries.last().map_or(0, |e| e.entry);
-        if !entries.iter().any(|e| e.entry == entry) {
+        let Some(target) = entries.iter_mut().find(|e| e.entry == entry) else {
             let range = match newest {
                 0 => "the journal is empty".to_owned(),
                 1 => "it holds entry 1".to_owned(),
@@ -58,7 +60,8 @@ impl FilesAsOf {
                 format!("the set's journal has no entry {entry}: {range}"),
             )
             .at_field("entry"));
-        }
+        };
+        let rows_folders = std::mem::take(&mut target.rows_folders);
         let fates = fates(&entries);
         // Each file a later entry wrote, as the first of them found it. An
         // entry rolled back changed nothing.
@@ -118,6 +121,7 @@ impl FilesAsOf {
         Ok(FilesAsOf {
             folder: folder.to_owned(),
             files,
+            rows_folders,
         })
     }
 
@@ -127,6 +131,7 @@ impl FilesAsOf {
     pub(crate) fn with_records(folder: &Path, records: &[(PathBuf, String)]) -> FilesAsOf {
         FilesAsOf {
             folder: folder.to_owned(),
+            rows_folders: BTreeMap::new(),
             files: records
                 .iter()
                 .map(|(path, text)| (relative(folder, path), Some(text.as_bytes().to_vec())))
@@ -144,6 +149,12 @@ impl FilesAsOf {
 }
 
 impl ReadFiles for FilesAsOf {
+    fn rows_folder(&self, path: &Path) -> Option<&[String]> {
+        self.rows_folders
+            .get(&crate::change::accept::relative_to(&self.folder, path))
+            .map(Vec::as_slice)
+    }
+
     fn text(&self, path: &Path) -> io::Result<String> {
         match self.held(path) {
             None => fs::read_to_string(path),
