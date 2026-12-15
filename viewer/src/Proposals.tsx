@@ -4,8 +4,9 @@
 // stands now, and Keep and Discard. On a phone it is a small chip, which
 // a tap opens into a short card.
 
+import { sheetsLink } from './assistant.ts';
 import { whoWords } from './journal.ts';
-import { ago, standingWords, type CardLine, type Proposal, type Standing } from './proposals.ts';
+import { ago, keepTip, standingWords, type CardLine, type Proposal, type Standing } from './proposals.ts';
 
 export interface ProposalCardProps {
   proposal: Proposal;
@@ -69,7 +70,7 @@ export function ProposalCard({ proposal: p, title, lines, standing, sheetOnly, n
           <b>{who}</b>
           {compact ? '' : ` · ${ago(p.at, now)}`}
         </span>
-        <span className="pc-open">{n > 1 ? `${n} sheets ›` : '›'}</span>
+        <span className="pc-open">{sheetsLink(p.sheets)}</span>
       </button>
       <div className="pc-w">{title}</div>
       {compact ? (
@@ -103,7 +104,7 @@ export function ProposalCard({ proposal: p, title, lines, standing, sheetOnly, n
           className={`btn sm ${standing === 'warn' ? 'warn' : 'primary'}`}
           data-pc="keep"
           disabled={busy || !standing || refused}
-          title={refused ? 'The set would refuse it now' : `Keep it: it lands on ${n > 1 ? `${n} sheets` : (p.sheets[0] ?? 'its sheet')}`}
+          title={keepTip(p, refused)}
           onClick={onKeep}
         >
           {refused ? 'Can’t keep' : 'Keep'}

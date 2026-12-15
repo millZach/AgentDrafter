@@ -482,8 +482,9 @@ export function PreviewBand({ edit, sheet, report, refreshing = false, onStep, o
   const button = report
     ? { ...(proposal ? keepButton(report) : previewButton(report)) }
     : { label: proposal ? 'Keep' : n > 1 ? `Change all ${n} sheets` : 'Change the template', disabled: true };
-  // A change landed since it was drawn: nothing is sent until it is drawn again.
-  if (refreshing) button.disabled = true;
+  // Wait for a current drawing, including when a proposal has stopped
+  // reaching this sheet and the page is moving to its first one.
+  if (refreshing || (proposal && !verdict)) button.disabled = true;
   // A proposal the core now refuses whole cannot be drawn: nothing can land.
   const refused = proposal?.refused ?? null;
   if (refused) {

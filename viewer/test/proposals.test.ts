@@ -2,17 +2,20 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { readEvents } from '../src/api.ts';
-import { drawnFor, keepButton, onPreviewDrawing, previewSummary, previewTitle, previewVerdicts, promptFor, refusalAfterPreview, refusalFor, type PreviewReport } from '../src/frame.ts';
+import { drawnFor, keepButton, onPreviewDrawing, previewStep, previewSummary, previewTitle, previewVerdicts, promptFor, refusalAfterPreview, refusalFor, type PreviewReport } from '../src/frame.ts';
 import { entryByline, entryState, entryTitle, proposalEnded, sheetsTouched, whoWords, type Entry, type JournalReport } from '../src/journal.ts';
 import {
   ago,
   cardLines,
+  currentProposals,
   ghostCurrent,
   ghostKey,
   ghostOf,
+  keepTip,
   onSheet,
   peekWords,
   placeCards,
+  proposalSheets,
   proposalTitle,
   proposedWords,
   refusedProposals,
@@ -69,6 +72,42 @@ test('a proposal is named by what it does, and each sheet it reaches counts it o
   );
   assert.equal(peekWords(2, 3), '2 proposals on this sheet, 3 in all');
   assert.equal(peekWords(0, 1), '1 proposal waiting, marked on their tabs');
+});
+
+const firstSheet = 'DP-LD-101';
+const row = [firstSheet];
+const shared = [...row, 'DP-LD-102', 'DP-LD-104', 'DP-LD-201', 'DP-LD-202', 'DP-LD-301', 'DP-LD-302'];
+
+test('#208: a current card preview on one sheet updates all seven tabs, but an old reply cannot bring them back', () => {
+  const p = proposal({ sheets: row });
+  const card = { ...report([{ sheet: firstSheet, ok: true }]), sheet_only: true, reached: shared };
+  const replies = new Map([[ghostKey(p.proposal, 0, firstSheet, 'Model', '0:1'), { report: card }]]);
+  const expanded = currentProposals([p], replies, new Map(), '0:1');
+  assert.ok(expanded[0]);
+  assert.deepEqual([...tabCounts(expanded).keys()], shared);
+  assert.deepEqual(onSheet(expanded, 'dp-ld-102'), expanded);
+  assert.equal(keepTip(expanded[0], false), 'Keep it: it lands on 7 sheets');
+  assert.equal(cardLines(p, card, null)[0]?.text, 'DP-LD-101 would take it. Open to check all 7.');
+  assert.deepEqual(p.sheets, row);
+
+  const afterUndo = currentProposals([p], replies, new Map(), '0:2');
+  assert.deepEqual([...tabCounts(afterUndo).keys()], row);
+  assert.deepEqual(onSheet(afterUndo, 'DP-LD-102'), []);
+  assert.deepEqual(currentProposals([p], replies, new Map([[p.proposal, 1]]), '0:1'), [p]);
+  assert.deepEqual(proposalSheets(expanded[0], { ...card, reached: row }), row);
+  assert.deepEqual(proposalSheets(expanded[0], { ...card, reached: [] }), shared);
+});
+
+test('#208: an open band follows the full preview as reach grows and shrinks, falling back to the listing on refusal', () => {
+  const edit = { title: '', detail: '', path: '', edit: 'Move note', sheets: row };
+  const sheets = proposalSheets(edit, report(shared.map((sheet) => ({ sheet, ok: true }))));
+  assert.equal(previewTitle({ ...edit, sheets }, 2).reach, 'on 7 sheets');
+  assert.equal(previewStep(sheets, firstSheet, 1), 'DP-LD-102');
+  const shrunk = proposalSheets({ sheets }, report([{ sheet: firstSheet, ok: true }]));
+  assert.equal(previewTitle({ ...edit, sheets: shrunk }, 2).reach, 'on DP-LD-101');
+  assert.equal(previewStep(shrunk, firstSheet, 1), firstSheet);
+  assert.deepEqual(proposalSheets(edit, null), row);
+  assert.deepEqual(proposalSheets(edit, report([])), row);
 });
 
 test('a card says whether the set changed since, and what keeping it would do now, in the core’s words', () => {

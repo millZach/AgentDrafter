@@ -82,7 +82,7 @@ use crate::units::Unit;
 const MOST_LISTED: usize = 60;
 
 /// A drawing set's files as they are on disk before the change set.
-struct SetFiles {
+pub(super) struct SetFiles {
     folder: PathBuf,
     units: Unit,
     output: PathBuf,
@@ -137,7 +137,7 @@ struct TemplateFile {
 }
 
 impl SetFiles {
-    fn load(folder: &Path) -> Result<Self, Error> {
+    pub(super) fn load(folder: &Path) -> Result<Self, Error> {
         let settings = read_set_settings(&folder.join(SET_SETTINGS_FILE))?;
         let rows_files = read_rows_files_in(&Disk, folder, &settings)?;
         let rows = rows_of(&rows_files)?;
@@ -723,6 +723,37 @@ pub(super) struct Kept<'a> {
     pub reached: Vec<String>,
     pub records: Vec<(PathBuf, String)>,
     pub objects: Vec<ObjectChanged>,
+}
+
+/// Resolves a waiting proposal as Keep would, stopping before rewriting
+/// rows or building and checking sheets. A sheet's own failure still
+/// reaches it. Only a refusal of the whole change set has no reach.
+pub(super) fn reached_sheets(
+    files: &SetFiles,
+    mark: &[MarkFailure],
+    change_set: &Value,
+    settings: &Settings,
+) -> Option<Vec<String>> {
+    let change = read_change_set(change_set, files.units).ok()?;
+    precheck(files, &change.operations).ok()?;
+    let mut touched: BTreeSet<_> = fixes(files, &change.fixes, mark)
+        .ok()?
+        .into_iter()
+        .collect();
+    let mut at = Attempt::new(files, false).ok()?;
+    for op in &change.operations {
+        let applied = apply_op(&mut at, op, settings);
+        if applied.refuse {
+            return None;
+        }
+        touched.extend(applied.sheets);
+    }
+    (!touched.is_empty()).then(|| {
+        touched
+            .into_iter()
+            .map(|k| files.name(k).to_owned())
+            .collect()
+    })
 }
 
 /// Applies the change set. `attempted` is given what it did to its sheets

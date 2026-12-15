@@ -43,8 +43,8 @@ use crate::change::{
     ChangeRequest,
 };
 use crate::change::{
-    discard, keep_with, proposals, propose_with, DiscardRequest, KeepRequest, ProposalsRequest,
-    ProposeRequest, BY_LONGEST, BY_PATTERN, PROPOSALS_FOLDER,
+    discard, keep_with, proposals_with, propose_with, DiscardRequest, KeepRequest,
+    ProposalsRequest, ProposeRequest, BY_LONGEST, BY_PATTERN, PROPOSALS_FOLDER,
 };
 use crate::change::{
     end_guide, guide_with, guides_with, EndGuideRequest, GuideRequest, GuidesRequest,
@@ -1569,11 +1569,11 @@ fn proposals_input() -> Value {
 
 fn run_proposals(
     input: Map<String, Value>,
-    _: &Settings,
+    settings: &Settings,
     _: Interface,
 ) -> Result<JsonReply, Error> {
     let request: ProposalsRequest = parse("proposals", input)?;
-    Ok(done(proposals(&request)))
+    Ok(done(proposals_with(&request, settings)))
 }
 
 fn keep_does() -> String {

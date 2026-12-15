@@ -93,9 +93,9 @@ pub use journal::{
 pub(crate) use journal::{journal_without_recovery, now};
 pub use original_journal::{original_journal_file, ORIGINALS_JOURNAL_FOLDER};
 pub use proposals::{
-    discard, keep_with, proposals, propose_with, DiscardReport, DiscardRequest, KeepReport,
-    KeepRequest, ProposalListed, ProposalsReport, ProposalsRequest, ProposeReport, ProposeRequest,
-    ASSISTANT, DRAFTER, PROPOSALS_FOLDER,
+    discard, keep_with, proposals, proposals_with, propose_with, DiscardReport, DiscardRequest,
+    KeepReport, KeepRequest, ProposalListed, ProposalsReport, ProposalsRequest, ProposeReport,
+    ProposeRequest, ASSISTANT, DRAFTER, PROPOSALS_FOLDER,
 };
 pub(crate) use proposals::{BY_LONGEST, BY_PATTERN};
 pub use recover::RolledBack;

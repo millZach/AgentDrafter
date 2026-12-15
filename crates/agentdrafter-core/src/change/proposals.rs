@@ -162,7 +162,8 @@ pub struct ProposalListed {
     /// The change set, with its operations, as `change` and `display-list`
     /// take it.
     pub change_set: Value,
-    /// The sheets it reached when it was made, in the set's order.
+    /// The sheets it reaches on the set as it stands, in the set's order,
+    /// or those it reached when made if the set now refuses it whole.
     pub sheets: Vec<String>,
 }
 
@@ -497,8 +498,16 @@ fn propose_inner(
 /// Lists the drawing set's waiting proposals: those no change set has
 /// kept and no discard has ended.
 pub fn proposals(request: &ProposalsRequest) -> Result<ProposalsReport, Error> {
+    proposals_with(request, &Settings::default())
+}
+
+/// Lists waiting proposals with their reach on the current set.
+pub fn proposals_with(
+    request: &ProposalsRequest,
+    settings: &Settings,
+) -> Result<ProposalsReport, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     let folder = &request.set;
-    read_set_settings(&folder.join(SET_SETTINGS_FILE))?;
     refuse_unfinished(folder, Unfinished::Proposals)?;
     let entries = journal::read_entries(folder)?;
     let ended = ended(&entries);
@@ -524,6 +533,18 @@ pub fn proposals(request: &ProposalsRequest) -> Result<ProposalsReport, Error> {
             change_set: p.change_set,
             sheets: p.sheets,
         });
+    }
+    // Read the set once for all proposals. Leave the saved sheets in the
+    // listing when reach cannot be resolved, so Discard stays available.
+    if waiting.is_empty() {
+        read_set_settings(&folder.join(SET_SETTINGS_FILE))?;
+    } else if let (Ok(files), Ok(mark)) = (apply::SetFiles::load(folder), super::read_mark(folder))
+    {
+        for p in &mut waiting {
+            if let Some(sheets) = apply::reached_sheets(&files, &mark, &p.change_set, settings) {
+                p.sheets = sheets;
+            }
+        }
     }
     let numbers: Vec<u64> = waiting.iter().map(|p| p.proposal).collect();
     let message = match numbers.as_slice() {

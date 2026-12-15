@@ -123,9 +123,9 @@ pub use change::{
     TextReplaced, MARK_FILE,
 };
 pub use change::{
-    discard, keep_with, proposals, propose_with, DiscardReport, DiscardRequest, KeepReport,
-    KeepRequest, ProposalListed, ProposalsReport, ProposalsRequest, ProposeReport, ProposeRequest,
-    ASSISTANT, DRAFTER, PROPOSALS_FOLDER,
+    discard, keep_with, proposals, proposals_with, propose_with, DiscardReport, DiscardRequest,
+    KeepReport, KeepRequest, ProposalListed, ProposalsReport, ProposalsRequest, ProposeReport,
+    ProposeRequest, ASSISTANT, DRAFTER, PROPOSALS_FOLDER,
 };
 pub use change::{
     end_guide, guide_with, guides_with, EndGuideReport, EndGuideRequest, GuideChecked, GuideEnded,
