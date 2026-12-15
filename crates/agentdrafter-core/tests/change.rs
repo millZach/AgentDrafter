@@ -292,7 +292,14 @@ fn a_text_the_template_takes_from_the_row_is_set_in_that_sheets_row() {
             {"op": "change", "target": {"id": "DEMO-002/heading"}, "set": {"contents": "AREA 200 RENAMED"}},
         ]}),
     );
-    let set_value = report.operations[0].row_value.as_ref().unwrap();
+    let op = &report.operations[0];
+    assert_eq!(op.sheets, ["DEMO-002"]);
+    assert!(op
+        .message
+        .starts_with("sets sheet `DEMO-002`'s row value TITLE to `AREA 200 RENAMED`"));
+    assert!(!op.message.contains("in the template"));
+    assert!(!op.message.contains("every sheet"));
+    let set_value = op.row_value.as_ref().unwrap();
     assert_eq!(set_value.value, "TITLE");
     let fills: Vec<(&str, &str)> = set_value
         .fills
@@ -316,6 +323,40 @@ fn a_text_the_template_takes_from_the_row_is_set_in_that_sheets_row() {
         panic!()
     };
     assert_eq!(other.contents, "AREA 100 GENERAL ARRANGEMENT");
+}
+
+#[test]
+fn a_change_names_only_the_keys_it_sets_in_the_template_before_the_row_value() {
+    let set = demo_set("template-and-row");
+    let report = lands(
+        &set,
+        json!({"operations": [
+            {"op": "change", "target": {"id": "DEMO-002/heading"}, "set": {"height": 0.3, "contents": "NEW"}},
+        ]}),
+    );
+    let op = &report.operations[0];
+    assert_eq!(op.sheets, SHEETS);
+    assert!(op.message.starts_with(
+        "sets height of `DEMO-002/heading`, in the template `templates/ansi-b.yaml`, so on every sheet"
+    ));
+    assert!(op
+        .message
+        .contains("; and sets sheet `DEMO-002`'s row value TITLE to `NEW`"));
+    assert_eq!(op.row_value.as_ref().unwrap().sheet, "DEMO-002");
+}
+
+#[test]
+fn clearing_an_absent_name_does_not_report_a_template_edit() {
+    let set = demo_set("absent-name");
+    let report = lands(
+        &set,
+        json!({"operations": [
+            {"op": "change", "target": {"id": "DEMO-002/heading"}, "set": {"name": null}},
+        ]}),
+    );
+    let op = &report.operations[0];
+    assert_eq!(op.sheets, ["DEMO-002"]);
+    assert_eq!(op.message, "sets name of `DEMO-002/heading`");
 }
 
 #[test]
@@ -3417,7 +3458,14 @@ fn a_leaders_text_the_template_takes_from_the_row_is_set_in_that_sheets_row() {
     assert!(report.operations[0]
         .message
         .contains("the text of the content of"));
-    assert_eq!(report.operations[0].sheets, ["DEMO-002"]);
+    assert!(report.operations[1]
+        .message
+        .contains("the text of the annotation of"));
+    for operation in &report.operations {
+        assert_eq!(operation.sheets, ["DEMO-002"]);
+        assert!(!operation.message.contains("in the template"));
+        assert!(!operation.message.contains("every sheet"));
+    }
     let sheet = report.operations[1].row_value.as_ref().unwrap();
     assert_eq!(
         (sheet.value.as_str(), sheet.now.as_str()),

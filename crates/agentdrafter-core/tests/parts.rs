@@ -213,6 +213,28 @@ fn a_list_of_parts_with_a_value_from_the_row_is_refused_in_a_rows_object_and_a_s
     );
 }
 
+fn assert_row_message(op: &agentdrafter_core::OperationOutcome, opening: &str) {
+    assert_eq!(op.sheets, ["S-1"]);
+    assert!(op.message.starts_with(opening), "{}", op.message);
+    assert!(!op.message.contains("in the template"), "{}", op.message);
+    assert!(!op.message.contains("every sheet"), "{}", op.message);
+}
+
+#[test]
+fn matching_the_text_already_shown_reports_no_row_change_on_that_sheet() {
+    let set = built_set("unchanged-parts");
+    let reply = apply(
+        &set,
+        json!([{"op": "change", "target": {"id": "S-1/heading"}, "set": {"contents": "PANEL P1 SLOT 3"}}]),
+    );
+    assert!(reply.ok, "{:#?}", reply.error);
+    let report = reply.result.unwrap();
+    let op = &report.operations[0];
+    assert_row_message(op, "changes no row value of sheet `S-1`");
+    assert!(op.message.contains("its template joins"));
+    assert!(op.row_values.is_empty());
+}
+
 #[test]
 fn an_edit_matched_to_the_parts_sets_each_row_value_on_its_sheet_alone() {
     let set = built_set("matched");
@@ -224,6 +246,7 @@ fn an_edit_matched_to_the_parts_sets_each_row_value_on_its_sheet_alone() {
     );
     assert!(reply.ok, "{:#?}", reply.error);
     let report = reply.result.unwrap();
+    assert_row_message(&report.operations[0], "sets sheet `S-1`'s row values");
     let op = serde_json::to_value(&report.operations[0]).unwrap();
     assert_eq!(op["sheets"], json!(["S-1"]));
     assert_eq!(op.get("row_value"), None);
@@ -334,7 +357,9 @@ fn row_value_sets_one_part_alone() {
         json!([{"op": "change", "target": {"id": "S-1/code"}, "set": {"contents": "P4"}, "row_value": "PANEL"}]),
     );
     assert!(reply.ok, "{:#?}", reply.error);
-    let op = serde_json::to_value(&reply.result.unwrap().operations[0]).unwrap();
+    let report = reply.result.unwrap();
+    assert_row_message(&report.operations[0], "sets sheet `S-1`'s row value PANEL");
+    let op = serde_json::to_value(&report.operations[0]).unwrap();
     assert_eq!(op["row_value"]["value"], "PANEL");
     assert_eq!(
         (&op["row_value"]["was"], &op["row_value"]["now"]),

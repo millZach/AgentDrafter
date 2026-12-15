@@ -2553,13 +2553,22 @@ fn apply_op(at: &mut Attempt, op: &Operation, settings: &Settings) -> Applied {
             op.index,
         ) {
             Ok(changed) => {
-                let keys: Vec<&str> = set.keys().map(String::as_str).collect();
-                done.message = format!("sets {} of `{id}`{template_note}", keys.join(", "));
+                let keys = set.keys().map(String::as_str);
                 edits_object = changed.edited;
-                if !changed.edited {
+                if changed.edited {
+                    let keys: Vec<_> = keys
+                        .filter(|&key| Some(key) != changed.from_row_key)
+                        .collect();
+                    done.message = format!("sets {} of `{id}`{template_note}", keys.join(", "));
+                    if let Some(refusal) = many_paths(files, file, op, "target") {
+                        return refusal;
+                    }
+                } else {
                     sheets = vec![k];
-                } else if let Some(refusal) = many_paths(files, file, op, "target") {
-                    return refusal;
+                    if changed.from_row.is_none() {
+                        let keys: Vec<_> = keys.collect();
+                        done.message = format!("sets {} of `{id}`", keys.join(", "));
+                    }
                 }
                 from_row = changed.from_row;
             }
@@ -3228,7 +3237,8 @@ fn apply_op(at: &mut Attempt, op: &Operation, settings: &Settings) -> Applied {
         };
         let row_message = if set_values.is_empty() {
             format!(
-                "changes no row value of sheet `{}`: the text sent is what the parts {} its                  template joins {set_what} from show already",
+                "changes no row value of sheet `{}`: the text sent is what the parts {} its \
+                 template joins {set_what} from show already",
                 files.name(k),
                 matched.as_deref().unwrap_or_default()
             )
