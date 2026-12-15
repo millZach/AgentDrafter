@@ -40,7 +40,7 @@ use serde_json::Value;
 
 use super::commit::{add_line, commit, Ahead, Before, Replacement};
 use super::{inconsistent, ChangeReport, ChangeRequest, Inconsistent};
-use crate::description::read_set_settings;
+use crate::description::{read_set_settings, rows_folders_of};
 use crate::error::{Error, ErrorCode};
 use crate::interface::Interface;
 use crate::reply::Reply;
@@ -197,6 +197,11 @@ pub struct Entry {
     /// and after.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FileState>,
+    /// The rows files each folder named in `rows` gave when this entry
+    /// landed, keyed by folder path relative to the set's folder, so
+    /// looking back at an old entry uses the same list (#195).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rows_folders: BTreeMap<String, Vec<String>>,
     /// The folders the change set made for its files, relative to the set's
     /// folder, which its undo takes away when they are empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -264,6 +269,7 @@ impl Entry {
             error: None,
             undid: Vec::new(),
             files: Vec::new(),
+            rows_folders: BTreeMap::new(),
             folders_made: Vec::new(),
             pruned: Vec::new(),
             objects: Vec::new(),
@@ -1012,6 +1018,14 @@ pub(super) struct Keeping {
     pub kept_by: String,
 }
 
+/// A failed attempt can be the result of unreadable settings. It still
+/// gets an entry, without a folder listing.
+fn rows_folders_now(folder: &Path) -> BTreeMap<String, Vec<String>> {
+    read_set_settings(&folder.join(SET_SETTINGS_FILE))
+        .map(|settings| rows_folders_of(folder, &settings))
+        .unwrap_or_default()
+}
+
 /// Adds a proposal's discard to the journal, while the caller holds the
 /// journal lock, `_locked`, and gives its entry's number. It writes no file
 /// of the set, so it is written whole, as a failed attempt is.
@@ -1033,6 +1047,7 @@ pub(super) fn commit_discard(
         proposal: Some(proposal),
         proposed_by: Some(proposed_by.to_owned()),
         discarded_by: Some(discarded_by.to_owned()),
+        rows_folders: rows_folders_now(folder),
         ..Entry::new(number, EntryKind::Discard)
     };
     let line = line_of(text.as_deref(), &entry);
@@ -1143,6 +1158,7 @@ pub(super) fn commit_change_set_locked(
         landed_on: landing.landed_on,
         failed_on: landing.failed_on,
         files,
+        rows_folders: rows_folders_now(folder),
         folders_made,
         pruned,
         objects: landing.objects,
@@ -1295,6 +1311,7 @@ pub(super) fn record_failed_attempt(
         landed_on: landing.landed_on,
         failed_on: landing.failed_on,
         error,
+        rows_folders: rows_folders_now(folder),
         guide: super::guides::mark_of(&request.change_set),
         ..Entry::new(number, EntryKind::FailedAttempt).keeping(keeping)
     };
@@ -1368,6 +1385,7 @@ pub(super) fn commit_undo(
     let entry = Entry {
         undid,
         files,
+        rows_folders: rows_folders_now(folder),
         ..Entry::new(number, EntryKind::Undo)
     };
     let written = Written {
@@ -1418,6 +1436,7 @@ pub(super) fn commit_accept(
         issued: accepting.issued,
         failed_checks: accepting.failed_checks,
         revision: accepting.revision,
+        rows_folders: rows_folders_now(folder),
         ..Entry::new(number, EntryKind::Accept)
     };
     let written = Written {
@@ -1695,6 +1714,7 @@ mod tests {
                 before: None,
                 after: Some("ab".into()),
             }],
+            rows_folders: BTreeMap::from([("rows".into(), vec!["areas.yaml".into()])]),
             folders_made: vec!["dwg".into()],
             pruned: vec![1],
             objects: vec![ObjectChanged {
@@ -1708,5 +1728,11 @@ mod tests {
         assert_eq!(text.trim().lines().count(), 1);
         let back: Entry = serde_json::from_str(text.trim()).unwrap();
         assert_eq!(back, entry);
+
+        let mut legacy = serde_json::to_value(&entry).unwrap();
+        legacy.as_object_mut().unwrap().remove("rows_folders");
+        let back: Entry = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(back.rows_folders.is_empty());
+        assert_eq!(serde_json::to_value(back).unwrap(), legacy);
     }
 }

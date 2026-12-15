@@ -84,8 +84,8 @@ pub(crate) use records::{
 };
 pub(crate) use set::{
     read_rows_file_in, read_rows_files_in, read_set_rows, read_set_rows_in, read_set_settings,
-    read_set_settings_in, rows_of, rows_paths, template_path, value_name_problem, Row, RowsFile,
-    SetSettings,
+    read_set_settings_in, rows_folders_of, rows_of, rows_paths, template_path, value_name_problem,
+    Row, RowsFile, SetSettings,
 };
 pub(crate) use set_schema::{rows_schema, set_schema, template_schema, VALUE_NAME};
 pub(crate) use table::CELL_KEYS;
@@ -239,6 +239,13 @@ struct RowObjects<'a> {
 pub(crate) trait ReadFiles {
     /// The text of the file at `path`.
     fn text(&self, path: &Path) -> std::io::Result<String>;
+
+    /// The rows file names directly inside the folder `path`, when a
+    /// historical snapshot recorded them (#195). `None` reads the folder
+    /// from disk as usual.
+    fn rows_folder(&self, _path: &Path) -> Option<&[String]> {
+        None
+    }
 }
 
 /// The files as they are on disk.
