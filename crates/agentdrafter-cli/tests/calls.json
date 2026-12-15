@@ -74,12 +74,12 @@
       "input": {"set": "demo-set"}
     },
     "keep": {
-      "args": ["keep", "demo-set", "1", "--by", "drafter"],
-      "input": {"set": "demo-set", "proposal": 1, "by": "drafter"}
+      "args": ["keep", "demo-set", "1", "--by", "reviewer"],
+      "input": {"set": "demo-set", "proposal": 1, "by": "reviewer"}
     },
     "discard": {
-      "args": ["discard", "demo-set", "2", "--by", "drafter"],
-      "input": {"set": "demo-set", "proposal": 2, "by": "drafter"}
+      "args": ["discard", "demo-set", "2", "--by", "reviewer"],
+      "input": {"set": "demo-set", "proposal": 2, "by": "reviewer"}
     },
     "guide": {
       "args": ["guide", "demo-set", "guide.json", "--by", "Assistant"],
@@ -90,8 +90,8 @@
       "input": {"set": "demo-set"}
     },
     "end-guide": {
-      "args": ["end-guide", "demo-set", "1", "--by", "drafter"],
-      "input": {"set": "demo-set", "guide": 1, "by": "drafter"}
+      "args": ["end-guide", "demo-set", "1", "--by", "reviewer"],
+      "input": {"set": "demo-set", "guide": 1, "by": "reviewer"}
     },
     "look-at": {
       "args": ["look-at", "demo-set", "demo-002", "--selected", "DEMO-002/border"],

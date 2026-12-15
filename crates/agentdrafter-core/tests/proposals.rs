@@ -835,3 +835,138 @@ fn by_and_the_proposal_number_are_refused_as_the_schema_refuses_them() {
     assert_eq!(zero.error.unwrap().code, ErrorCode::Usage);
     assert_eq!(discarded(&set, 0).unwrap_err().code, ErrorCode::Usage);
 }
+
+/// The names the viewer shows as the drafter, in the cases and spaces an
+/// agent might send them.
+const DRAFTER_S_NAMES: [&str; 8] = [
+    "drafter",
+    "Drafter",
+    "DRAFTER",
+    " drafter ",
+    "you",
+    "You",
+    "YOU",
+    " you ",
+];
+
+#[test]
+fn the_drafter_s_names_are_refused_through_every_interface_but_the_viewer() {
+    let set = demo_set("reserved-by");
+    let waiting_one = propose(&set, add_circle("DEMO-001"), Some("Assistant"));
+    let before = snapshot::snapshot(&set);
+    let own = own_files(&set);
+
+    for via in [
+        Interface::Cli,
+        Interface::Http,
+        Interface::Mcp,
+        Interface::Python,
+    ] {
+        for by in DRAFTER_S_NAMES {
+            let refused = |error: agentdrafter_core::Error, command: &str| {
+                assert_eq!(error.code, ErrorCode::Usage, "{command} {via:?} {by:?}");
+                assert_eq!(
+                    error.field.as_deref(),
+                    Some("by"),
+                    "{command} {via:?} {by:?}"
+                );
+                assert!(
+                    error.message.contains("reserved for the viewer"),
+                    "{command} {via:?} {by:?}: {}",
+                    error.message
+                );
+            };
+            let proposed = propose_with(
+                &ProposeRequest {
+                    set: set.clone(),
+                    change_set: add_circle("DEMO-002"),
+                    by: Some(by.to_owned()),
+                },
+                &Settings::default(),
+                via,
+            );
+            refused(proposed.unwrap_err(), "propose");
+            let kept = keep_with(
+                &KeepRequest {
+                    set: set.clone(),
+                    proposal: waiting_one,
+                    by: Some(by.to_owned()),
+                },
+                &Settings::default(),
+                via,
+            );
+            assert!(!kept.ok && kept.result.is_none(), "{kept:#?}");
+            refused(kept.error.unwrap(), "keep");
+            let gone = discard(
+                &DiscardRequest {
+                    set: set.clone(),
+                    proposal: waiting_one,
+                    by: Some(by.to_owned()),
+                },
+                via,
+            );
+            refused(gone.unwrap_err(), "discard");
+        }
+    }
+
+    // Nothing was written: no proposal, no journal, no file of the set,
+    // and the one proposal still waits.
+    assert_eq!(snapshot::snapshot(&set), before);
+    assert_eq!(own_files(&set), own);
+    assert!(!set.join(JOURNAL_FILE).exists());
+    assert_eq!(numbers(&set), [waiting_one]);
+
+    // Through the viewer, the drafter's own name is taken, given or not.
+    for by in [None, Some("drafter")] {
+        let given = by.map(str::to_owned);
+        let proposed = propose_with(
+            &ProposeRequest {
+                set: set.clone(),
+                change_set: add_circle("DEMO-002"),
+                by: given.clone(),
+            },
+            &Settings::default(),
+            Interface::Viewer,
+        )
+        .unwrap();
+        assert_eq!(proposed.by, "drafter", "{by:?}");
+        let kept = keep_with(
+            &KeepRequest {
+                set: set.clone(),
+                proposal: proposed.proposal,
+                by: given.clone(),
+            },
+            &Settings::default(),
+            Interface::Viewer,
+        );
+        assert!(kept.ok, "{by:?}: {:#?}", kept.error);
+        assert_eq!(kept.result.unwrap().kept_by, "drafter", "{by:?}");
+        let other = propose(&set, add_circle("DEMO-003"), Some("Assistant"));
+        let gone = discard(
+            &DiscardRequest {
+                set: set.clone(),
+                proposal: other,
+                by: given,
+            },
+            Interface::Viewer,
+        )
+        .unwrap();
+        assert_eq!(gone.discarded_by, "drafter", "{by:?}");
+    }
+    let recorded: Vec<(Option<String>, Option<String>)> = journal_of(&set)
+        .entries
+        .iter()
+        .map(|e| (e.recorded.kept_by.clone(), e.recorded.discarded_by.clone()))
+        .collect();
+    let drafter = || Some("drafter".to_owned());
+    assert_eq!(
+        recorded,
+        [
+            (drafter(), None),
+            (None, drafter()),
+            (drafter(), None),
+            (None, drafter()),
+        ]
+    );
+    assert_eq!(numbers(&set), [waiting_one]);
+}

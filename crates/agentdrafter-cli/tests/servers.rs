@@ -994,6 +994,89 @@ fn an_open_event_stream_reports_a_proposal_made_and_discarded_between_polls() {
     }
 }
 
+#[test]
+fn the_drafter_s_names_are_refused_through_every_interface_but_the_viewer_s_page() {
+    let dir = interface_folder("reserved-by", "every");
+    let http = Http::start(&dir, &["--listen", "127.0.0.1:0"]);
+    let mut mcp = Mcp::start(&dir);
+    mcp.initialize();
+    let circle = change_set("circle.json");
+    let (status, proposed) = http.run(
+        "propose",
+        &json!({"set": "demo-set", "change_set": circle, "by": "Assistant"}),
+    );
+    assert_eq!(status, 200, "{proposed}");
+    assert_eq!(proposed["result"]["proposal"], 1);
+    let set = dir.join("demo-set");
+    let before = snapshot::snapshot(&set);
+
+    for by in ["drafter", "Drafter", " drafter ", "you", "YOU"] {
+        let calls = [
+            (
+                json!({"set": "demo-set", "change_set": circle, "by": by}),
+                vec!["propose", "demo-set", "circle.json", "--by", by],
+            ),
+            (
+                json!({"set": "demo-set", "proposal": 1, "by": by}),
+                vec!["keep", "demo-set", "1", "--by", by],
+            ),
+            (
+                json!({"set": "demo-set", "proposal": 1, "by": by}),
+                vec!["discard", "demo-set", "1", "--by", by],
+            ),
+        ];
+        for (input, args) in &calls {
+            let command = args[0];
+            let refused = |reply: &Value, through: &str| {
+                assert_eq!(reply["ok"], false, "{command} {by:?} {through}: {reply}");
+                assert_eq!(
+                    reply["error"]["code"], "usage",
+                    "{command} {by:?} {through}"
+                );
+                assert_eq!(reply["error"]["field"], "by", "{command} {by:?} {through}");
+            };
+            let (status, by_http) = http.run(command, input);
+            assert_eq!(status, 400, "{command} {by:?}: {by_http}");
+            refused(&by_http, "HTTP");
+            let by_mcp = mcp.call(command, input);
+            assert_eq!(by_mcp["isError"], true, "{command} {by:?}: {by_mcp}");
+            refused(&by_mcp["structuredContent"], "MCP");
+            let (code, by_cli) = cli(args, &dir);
+            assert_eq!(code, 2, "{command} {by:?}: {by_cli}");
+            refused(&by_cli, "command line");
+        }
+    }
+
+    // Nothing was recorded: the one proposal waits, and no journal began.
+    assert_eq!(snapshot::snapshot(&set), before);
+    assert_eq!(
+        proposals_of(&set).into_keys().collect::<Vec<_>>(),
+        ["1.json"]
+    );
+    assert!(!set.join(agentdrafter_core::JOURNAL_FILE).exists());
+
+    // The viewer's page keeps, proposes and discards as the drafter.
+    let (status, kept) = http.run_as_viewer(
+        "keep",
+        &json!({"set": "demo-set", "proposal": 1, "by": "drafter"}),
+    );
+    assert_eq!(status, 200, "{kept}");
+    assert_eq!(kept["result"]["kept_by"], "drafter");
+    let (status, proposed) = http.run_as_viewer(
+        "propose",
+        &json!({"set": "demo-set", "change_set": circle, "by": "drafter"}),
+    );
+    assert_eq!(status, 200, "{proposed}");
+    assert_eq!(proposed["result"]["by"], "drafter");
+    let (status, gone) = http.run_as_viewer(
+        "discard",
+        &json!({"set": "demo-set", "proposal": 2, "by": "drafter"}),
+    );
+    assert_eq!(status, 200, "{gone}");
+    assert_eq!(gone["result"]["discarded_by"], "drafter");
+    assert_eq!(gone["result"]["proposed_by"], "drafter");
+}
+
 /// Starts `agentdrafter change demo-set move.json` in `dir`, waits for the
 /// core's test-only seam to stop its commit with the template and one DWG
 /// in place and the others not, and kills it there.
