@@ -154,14 +154,27 @@ export interface Placed {
  * Where each card goes, as the prototype puts them: beside the change it
  * marks, to its right, or to its left where there is no room, or below it;
  * kept inside the drawing, `width` by `height`, and moved down clear of a
- * card placed before it, the highest change's first. A leader joins each
- * card to its change, as a markup's leader does.
+ * card placed before it, the highest change's first. Where moving down
+ * would take it out of the drawing and clamping it back would put it on a
+ * card placed before it (#212), it goes to the nearest place clear of them
+ * all: above or beside them, or above, below or on the other side of the
+ * change, not over its own change where it can help it; in a drawing too
+ * small for them all, where it covers the least of them. A leader joins
+ * each card to its change, as a markup's leader does.
  */
 export function placeCards(cards: readonly CardToPlace[], width: number, height: number): Placed[] {
   const out: Placed[] = cards.map(() => ({ x: 0, y: 0, leader: [0, 0, 0, 0] }));
   const placed: { x: number; y: number; w: number; h: number }[] = [];
   const order = cards.map((c, i) => ({ c, i })).sort((a, b) => a.c.box[1] - b.c.box[1]);
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
   const inside = (y: number, h: number) => Math.max(6, Math.min(height - h, y));
+  // How much of the cards placed so far, each with 6px round it, a card at
+  // (x, y) would cover: 0 when it is clear of them all.
+  const covers = (x: number, y: number, w: number, h: number) =>
+    placed.reduce(
+      (sum, q) => sum + Math.max(0, Math.min(x + w, q.x + q.w + 6) - Math.max(x, q.x - 6)) * Math.max(0, Math.min(y + h, q.y + q.h + 6) - Math.max(y, q.y - 6)),
+      0,
+    );
   for (const { c, i } of order) {
     const [l, t, r, b] = c.box;
     let x = r + 14;
@@ -172,19 +185,46 @@ export function placeCards(cards: readonly CardToPlace[], width: number, height:
       y = b + 10;
     }
     y = inside(y, c.h);
+    const [x0, y0] = [x, y];
     for (let k = 0; k < 4; k++) {
       for (const q of placed) {
         if (x < q.x + q.w + 6 && x + c.w + 6 > q.x && y < q.y + q.h + 6 && y + c.h + 6 > q.y) y = q.y + q.h + 8;
       }
     }
     y = inside(y, c.h);
+    if (covers(x, y, c.w, c.h) > 0) {
+      // Every place beside, above or below the change or a card placed so
+      // far, inside the drawing; the one covering least, then not over its
+      // own change, then nearest where it wanted to go, the first listed on
+      // a tie.
+      const xs = [x0, r + 14, l - c.w - 14, ...placed.flatMap((q) => [q.x + q.w + 8, q.x - c.w - 8]), 6, width - c.w - 6];
+      const ys = [y0, b + 10, t - c.h - 10, ...placed.flatMap((q) => [q.y + q.h + 8, q.y - c.h - 8]), 6, height - c.h];
+      let best = { area: Infinity, own: Infinity, far: Infinity };
+      for (const cx of xs.map((v) => clamp(v, 6, Math.max(6, width - c.w - 6)))) {
+        for (const cy of ys.map((v) => clamp(v, 6, Math.max(6, height - c.h)))) {
+          const area = covers(cx, cy, c.w, c.h);
+          const own = cx < r && cx + c.w > l && cy < b && cy + c.h > t ? 1 : 0;
+          const far = (cx - x0) ** 2 + (cy - y0) ** 2;
+          if (area < best.area || (area === best.area && (own < best.own || (own === best.own && far < best.far)))) {
+            best = { area, own, far };
+            [x, y] = [cx, cy];
+          }
+        }
+      }
+    }
     placed.push({ x, y, w: c.w, h: c.h });
-    // From the card's nearest edge to the change's.
-    const toX = x > r ? r + 4 : x + c.w < l ? l - 4 : (l + r) / 2;
+    // From the card's nearest edge to the change's: from its side when it is
+    // clear of the change across, else straight from its top or bottom.
     const toY = Math.min(Math.max(y + c.h / 2, t), b);
-    const fromX = x > toX ? x : x + c.w > toX ? Math.min(Math.max(toX, x), x + c.w) : x + c.w;
-    const fromY = x <= toX && x + c.w >= toX ? (y > toY ? y : y + c.h) : y + Math.min(c.h / 2, 18);
-    out[i] = { x: Math.round(x), y: Math.round(y), leader: [fromX, fromY, toX, toY] };
+    let leader: Placed['leader'];
+    if (x > r || x + c.w < l) {
+      const right = x > r;
+      leader = [right ? x : x + c.w, y + Math.min(c.h / 2, 18), right ? Math.min(r + 4, x) : Math.max(l - 4, x + c.w), toY];
+    } else {
+      const toX = Math.min(Math.max((l + r) / 2, x), x + c.w);
+      leader = [toX, y + c.h / 2 > toY ? y : y + c.h, toX, toY];
+    }
+    out[i] = { x: Math.round(x), y: Math.round(y), leader };
   }
   return out;
 }

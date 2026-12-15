@@ -16,6 +16,8 @@ import {
   staleWords,
   standing,
   tabCounts,
+  type CardToPlace,
+  type Placed,
   type Proposal,
 } from '../src/proposals.ts';
 
@@ -170,6 +172,147 @@ test('each card goes beside its change, clear of the others, and a leader joins 
   // Kept inside the drawing.
   const low = placeCards([{ w: 200, h: 80, box: [100, 690, 140, 699] }], 1000, 700);
   assert.ok((low[0]?.y ?? 0) + 80 <= 700);
+});
+
+// Cards, each 200 by 80, at one change whose box is `box`.
+const atOneChange = (n: number, box: CardToPlace['box']): CardToPlace[] => Array.from({ length: n }, () => ({ w: 200, h: 80, box }));
+
+/** Each card inside the drawing, and clear of each other card by the 6px the placement keeps between them. */
+function inAndClear(cards: readonly CardToPlace[], placed: readonly Placed[], width: number, height: number) {
+  placed.forEach((p, i) => {
+    const c = cards[i] as CardToPlace;
+    assert.ok(p.x >= 0 && p.x + c.w <= width && p.y >= 0 && p.y + c.h <= height, `card ${i} at ${p.x},${p.y} inside the drawing`);
+    placed.slice(0, i).forEach((q, j) => {
+      const d = cards[j] as CardToPlace;
+      const apart = p.x >= q.x + d.w + 6 || q.x >= p.x + c.w + 6 || p.y >= q.y + d.h + 6 || q.y >= p.y + c.h + 6;
+      assert.ok(apart, `card ${i} at ${p.x},${p.y} clear of card ${j} at ${q.x},${q.y}`);
+    });
+  });
+}
+
+test('#212: a second card at the same change near the bottom goes above the first, not back onto it', () => {
+  const cards = atOneChange(2, [400, 640, 440, 690]);
+  const placed = placeCards(cards, 1000, 700);
+  // The first where it always went: right of its change, against the bottom.
+  assert.deepEqual([placed[0]?.x, placed[0]?.y], [454, 620]);
+  // The second, moved down past the bottom, was clamped back onto it, over
+  // its Keep and Discard; it goes above it.
+  assert.deepEqual([placed[1]?.x, placed[1]?.y], [454, 620 - 80 - 8]);
+  inAndClear(cards, placed, 1000, 700);
+});
+
+test('cards at one change in a bottom corner stack up from the bottom, inside the drawing and clear of each other', () => {
+  // Bottom right: no room right of the change, so they go left of it.
+  for (const n of [2, 3]) {
+    const cards = atOneChange(n, [900, 650, 960, 690]);
+    const placed = placeCards(cards, 1000, 700);
+    inAndClear(cards, placed, 1000, 700);
+    for (const p of placed) assert.ok(p.x + 200 < 900, 'left of the change');
+    assert.deepEqual(
+      placed.map((p) => p.y),
+      [620, 532, 444].slice(0, n),
+    );
+  }
+  // Bottom left, in a drawing too narrow for either side: the first below
+  // the change; the next, with no room below the first, above the change,
+  // not over it; the third above that.
+  const cards = atOneChange(3, [20, 560, 60, 600]);
+  const placed = placeCards(cards, 250, 700);
+  inAndClear(cards, placed, 250, 700);
+  assert.deepEqual(
+    placed.map((p) => [p.x, p.y]),
+    [
+      [20, 610],
+      [20, 560 - 80 - 10],
+      [20, 470 - 80 - 8],
+    ],
+  );
+});
+
+test('a second card at one change goes below the first near the top, and beside it where there is no room above or below', () => {
+  // Near the top: no room above, so down clear of the first, as ever.
+  const top = atOneChange(2, [100, 0, 140, 20]);
+  const high = placeCards(top, 1000, 700);
+  assert.deepEqual(
+    high.map((p) => [p.x, p.y]),
+    [
+      [154, 6],
+      [154, 94],
+    ],
+  );
+  inAndClear(top, high, 1000, 700);
+  // A drawing too short for two cards one over the other: beside the first.
+  const tight = atOneChange(2, [100, 30, 140, 50]);
+  const beside = placeCards(tight, 1000, 100);
+  assert.deepEqual(
+    beside.map((p) => [p.x, p.y]),
+    [
+      [154, 6],
+      [154 + 200 + 8, 6],
+    ],
+  );
+  inAndClear(tight, beside, 1000, 100);
+  // No room right of the first either: on the change's other side, not
+  // just left of the first, over the change it marks.
+  const other = atOneChange(2, [400, 30, 440, 50]);
+  const left = placeCards(other, 800, 100);
+  assert.deepEqual(
+    left.map((p) => [p.x, p.y]),
+    [
+      [454, 6],
+      [400 - 200 - 14, 6],
+    ],
+  );
+  inAndClear(other, left, 800, 100);
+});
+
+test('each leader leaves its card from the edge nearest its change and ends at the change', () => {
+  const runs: [CardToPlace[], number, number][] = [
+    [atOneChange(2, [400, 640, 440, 690]), 1000, 700],
+    [atOneChange(3, [900, 650, 960, 690]), 1000, 700],
+    [atOneChange(3, [20, 560, 60, 600]), 250, 700],
+    [atOneChange(2, [100, 0, 140, 20]), 1000, 700],
+    [atOneChange(2, [100, 30, 140, 50]), 1000, 100],
+    [atOneChange(2, [400, 30, 440, 50]), 800, 100],
+  ];
+  for (const [cards, width, height] of runs) {
+    placeCards(cards, width, height).forEach((p, i) => {
+      const { w, h, box } = cards[i] as CardToPlace;
+      const [l, t, r, b] = box;
+      const [x1, y1, x2, y2] = p.leader;
+      // From a point on the card's edge, outward.
+      const out =
+        (x1 === p.x && x2 <= x1 && y1 >= p.y && y1 <= p.y + h) ||
+        (x1 === p.x + w && x2 >= x1 && y1 >= p.y && y1 <= p.y + h) ||
+        (y1 === p.y && y2 <= y1 && x1 >= p.x && x1 <= p.x + w) ||
+        (y1 === p.y + h && y2 >= y1 && x1 >= p.x && x1 <= p.x + w);
+      assert.ok(out, `card at ${p.x},${p.y}: its leader ${p.leader} leaves its edge outward`);
+      // To its change, no more than 4px out from its box.
+      assert.ok(x2 >= l - 4 && x2 <= r + 4 && y2 >= t && y2 <= b, `card at ${p.x},${p.y}: its leader ${p.leader} ends at ${box}`);
+    });
+  }
+  // A card below its change joins it from its top, straight up; one above
+  // it, from its bottom, straight down.
+  const [below, above] = placeCards(atOneChange(2, [20, 560, 60, 600]), 250, 700);
+  assert.deepEqual(below?.leader, [40, 610, 40, 600]);
+  assert.deepEqual(above?.leader, [40, 470 + 80, 40, 560]);
+});
+
+test('a drawing too small for its cards still places each inside it, covering the others as little as it can', () => {
+  // Not even one card fits: each at the top left, and the placing ends.
+  const none = placeCards(atOneChange(3, [50, 20, 60, 30]), 150, 60);
+  assert.deepEqual(
+    none.map((p) => [p.x, p.y]),
+    [
+      [6, 6],
+      [6, 6],
+      [6, 6],
+    ],
+  );
+  // Room for one and a bit: the second is not put squarely on the first.
+  const some = placeCards(atOneChange(2, [100, 40, 120, 60]), 220, 180);
+  for (const p of some) assert.ok(p.x >= 6 && p.x <= 220 - 200 - 6 && p.y >= 6 && p.y <= 180 - 80);
+  assert.notDeepEqual([some[0]?.x, some[0]?.y], [some[1]?.x, some[1]?.y]);
 });
 
 test('a keep lands on every sheet or none: one refusing sheet means nothing can land', () => {
