@@ -633,7 +633,9 @@ fn file_below(folder: &Path, name: &str, visited: &mut HashSet<PathBuf>) -> Opti
         .find_map(|inner| file_below(inner, name, visited))
 }
 
-/// The file in `folder` named `name`, ignoring case.
+/// The file in `folder` named `name`, ignoring case. Among files named
+/// alike, one with the name's own case wins, then the first in the order
+/// of their names, whatever order the system lists the folder in.
 pub(crate) fn file_in(folder: &Path, name: &str) -> Option<PathBuf> {
     let exact = folder.join(name);
     if exact.is_file() {
@@ -642,14 +644,15 @@ pub(crate) fn file_in(folder: &Path, name: &str) -> Option<PathBuf> {
     fs::read_dir(folder)
         .ok()?
         .filter_map(Result::ok)
-        .find(|entry| {
+        .filter(|entry| {
             entry
                 .file_name()
                 .to_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                && entry.path().is_file()
         })
+        .min_by_key(|entry| entry.file_name())
         .map(|entry| entry.path())
-        .filter(|path| path.is_file())
 }
 
 #[cfg(test)]
@@ -789,6 +792,67 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&first);
         let _ = fs::remove_dir_all(&second);
+    }
+
+    #[test]
+    fn a_named_folder_prefers_exact_case_then_name_order_for_truetype_fonts() {
+        let upper = ("ADREVIEW.TTF", truetype(500));
+        let mixed = ("ADReview.ttf", truetype(700));
+        check_both_creation_orders(upper, mixed, |named| {
+            let (font, used) = find("adreview.ttf", named);
+            assert_eq!(used.source, None);
+            assert_eq!(advance(&font), advance_of(500));
+            let (font, used) = find("ADReview.ttf", named);
+            assert_eq!(used.source, None);
+            assert_eq!(advance(&font), advance_of(700));
+        });
+    }
+
+    #[test]
+    fn a_named_folder_prefers_exact_case_then_name_order_for_shx_fonts() {
+        let upper = ("ADREVIEW.SHX", unifont(8, &[(65, &[2, 8, 4, 0, 0])]));
+        let mixed = ("ADReview.shx", unifont(8, &[(65, &[2, 8, 6, 0, 0])]));
+        check_both_creation_orders(upper, mixed, |named| {
+            let (font, _) = find("adreview.shx", named);
+            assert_eq!(advance(&font), 0.5);
+            let (font, _) = find("ADReview.shx", named);
+            assert_eq!(advance(&font), 0.75);
+        });
+    }
+
+    fn check_both_creation_orders(
+        upper: (&str, Vec<u8>),
+        mixed: (&str, Vec<u8>),
+        check: impl Fn(&Settings),
+    ) {
+        for order in [[&upper, &mixed], [&mixed, &upper]] {
+            let dir = folder(upper.0);
+            for (name, bytes) in order {
+                fs::write(dir.join(name), bytes).unwrap();
+            }
+            if fs::read_dir(&dir).unwrap().count() < 2 {
+                eprintln!("this file system ignores case in file names: nothing to choose between");
+                let _ = fs::remove_dir_all(dir);
+                return;
+            }
+            check(&settings(&[&dir]));
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_named_folder_skips_a_matching_directory_when_looking_for_a_file() {
+        let dir = folder("case-directory");
+        fs::create_dir(dir.join("ADREVIEW.TTF")).unwrap();
+        let file = dir.join("ADReview.ttf");
+        if file.is_dir() {
+            eprintln!("this file system ignores case in file names: nothing to choose between");
+            let _ = fs::remove_dir_all(dir);
+            return;
+        }
+        fs::write(&file, truetype(500)).unwrap();
+        assert_eq!(file_in(&dir, "adreview.ttf"), Some(file));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
