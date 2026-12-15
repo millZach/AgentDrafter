@@ -584,8 +584,20 @@ fn a_rows_path_through_a_link_is_refused_alone_or_in_a_list_or_folder() {
 
 #[test]
 fn a_sheets_dwg_names_its_own_rows_file_and_is_plotted_from_it_alone() {
-    let set = two_kinds("mark");
-    built(&set);
+    check_plots_with_broken_areas(&two_kinds("mark"), "rows/schedules.yaml");
+}
+
+#[test]
+fn a_dwg_names_its_rows_file_even_when_the_path_contains_a_semicolon() {
+    let set = two_kinds("mark-semicolon");
+    let schedules = "rows/schedules;50%.yaml";
+    fs::rename(set.join("rows/schedules.yaml"), set.join(schedules)).unwrap();
+    rows_are(&set, &format!("[rows/areas.yaml, '{schedules}']"));
+    check_plots_with_broken_areas(&set, schedules);
+}
+
+fn check_plots_with_broken_areas(set: &Path, schedules: &str) {
+    built(set);
     // Another of the set's rows files that cannot be read.
     fs::write(set.join("rows/areas.yaml"), "rows: [\n").unwrap();
     let plot = |sheet: &str| {
@@ -613,7 +625,7 @@ fn a_sheets_dwg_names_its_own_rows_file_and_is_plotted_from_it_alone() {
     // page is its template's paper, and its stamp names that file.
     let report = plot("SCHED-201").unwrap_or_else(|e| panic!("{e:#?}"));
     assert_eq!(report.page, PageFrom::Paper);
-    assert_eq!(rows_of(&report), ["rows/schedules.yaml"]);
+    assert_eq!(rows_of(&report), [schedules]);
 
     // The area's rows file cannot be read, so its DWG plots to its extents.
     let report = plot("AREA-101").unwrap_or_else(|e| panic!("{e:#?}"));
