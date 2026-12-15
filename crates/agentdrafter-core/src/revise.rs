@@ -327,6 +327,7 @@ pub fn revise(request: &ReviseRequest) -> Reply<RevisionReport> {
 /// no write lock, writes no journal entry, and refuses if an unfinished
 /// pending commit exists.
 pub fn revise_with(request: &ReviseRequest, settings: &Settings) -> Reply<RevisionReport> {
+    let _fonts = crate::text::fonts::cache_folders();
     let source = request.set.as_path();
     if !is_drawing_file(source) {
         return Reply::from(Err(Error::usage(

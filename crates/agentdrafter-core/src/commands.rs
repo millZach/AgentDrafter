@@ -155,6 +155,9 @@ impl Command {
         via: Interface,
         assistant: bool,
     ) -> JsonReply {
+        // Each font folder is listed at most once while the command runs,
+        // and listed afresh by the next command (#148).
+        let _fonts = crate::text::fonts::cache_folders();
         if assistant && self.access == Access::Writes {
             return Reply::from(Err(Error::usage(format!(
                 "the drafter's assistant cannot run `{}` because it writes files",

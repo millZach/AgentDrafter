@@ -284,6 +284,7 @@ pub fn plot(request: &PlotRequest) -> Result<PlotReport, Error> {
 /// fonts and plot styles from the folders `settings` names. The PDF is
 /// written whole or not at all.
 pub fn plot_with(request: &PlotRequest, settings: &Settings) -> Result<PlotReport, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     let explicit_style = request
         .plot_style
         .as_deref()
@@ -337,6 +338,7 @@ pub fn plot_set(request: &PlotSetRequest) -> Reply<PlotSetReport> {
 /// not `ok`, with only an error, when the set's settings, its rows or the
 /// plot style could not be read and nothing was plotted.
 pub fn plot_set_with(request: &PlotSetRequest, settings: &Settings) -> Reply<PlotSetReport> {
+    let _fonts = crate::text::fonts::cache_folders();
     match plot_sheets(request, settings) {
         Ok(report) if report.failed > 0 => {
             let error = Error::new(

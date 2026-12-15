@@ -493,6 +493,7 @@ pub fn change(request: &ChangeRequest) -> Reply<ChangeReport> {
 /// An entry a commit that never finished left pending is rolled back first,
 /// and the reply says so under `rolled_back`.
 pub fn change_with(request: &ChangeRequest, settings: &Settings) -> Reply<ChangeReport> {
+    let _fonts = crate::text::fonts::cache_folders();
     let recovery = if !request.set.join(SET_SETTINGS_FILE).is_file() {
         // Even a leftover journal is no reason to lock a non-set folder.
         Ok(None)

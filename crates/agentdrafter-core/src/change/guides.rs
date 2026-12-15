@@ -984,6 +984,7 @@ pub fn guide_with(
     settings: &Settings,
     via: Interface,
 ) -> Result<GuideReport, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     let by = who(request.by.as_deref(), via)?;
     let folder = &request.set;
     read_set_settings(&folder.join(SET_SETTINGS_FILE))?;
@@ -1268,6 +1269,7 @@ fn landed_for(entries: &[journal::Entry], number: u64, sheet: &str) -> BTreeMap<
 /// Lists the drawing set's guides, the oldest first, each step worked out
 /// on the set as it stands. Ended guides are skipped without loading the set.
 pub fn guides_with(request: &GuidesRequest, settings: &Settings) -> Result<GuidesReport, Error> {
+    let _fonts = crate::text::fonts::cache_folders();
     let folder = &request.set;
     read_set_settings(&folder.join(SET_SETTINGS_FILE))?;
     refuse_unfinished(folder, Unfinished::Proposals)?;

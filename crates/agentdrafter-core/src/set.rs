@@ -198,6 +198,7 @@ pub fn build_set_with_options(
     dwg_version: Option<DwgVersion>,
     settings: &Settings,
 ) -> Reply<SetReport> {
+    let _fonts = crate::text::fonts::cache_folders();
     match build_sheets(request, format, dwg_version, settings) {
         Ok(report) if report.failed > 0 => {
             let error = Error::new(
