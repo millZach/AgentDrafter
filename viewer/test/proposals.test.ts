@@ -7,11 +7,15 @@ import { entryByline, entryState, entryTitle, proposalEnded, sheetsTouched, whoW
 import {
   ago,
   cardLines,
+  ghostCurrent,
+  ghostKey,
+  ghostOf,
   onSheet,
   peekWords,
   placeCards,
   proposalTitle,
   proposedWords,
+  refusedProposals,
   sinceWords,
   staleWords,
   standing,
@@ -139,6 +143,60 @@ test('the journal reads a kept proposal as one entry, and a discard as a line wi
   assert.deepEqual(entryState(discard, j, new Set()), { cls: 'discard', label: 'Discarded' });
   assert.deepEqual(sheetsTouched(discard, j), [], 'a discard changes no sheet');
   assert.equal(entryByline({ ...kept, proposal: undefined }), '', 'a change set sent as one has no byline');
+});
+
+test('#215: a keep refused through any interface names its proposal, each once, to draw again', () => {
+  const at = '2026-11-19T20:50:00Z';
+  const attempt = (entry: number, proposal?: number): Entry => ({
+    entry,
+    kind: 'failed_attempt',
+    at,
+    error: { code: 'write_failed', message: 'DP-LD-202.dwg cannot be written' },
+    proposal,
+    kept_by: proposal === undefined ? undefined : 'agent (HTTP API)',
+  });
+  assert.deepEqual(refusedProposals([]), [], 'nothing new');
+  // A change set refused that was no proposal's names none.
+  assert.deepEqual(refusedProposals([attempt(9)]), []);
+  // A keep refused touches no sheet, so only its proposal says what to draw again.
+  const j = journal([]);
+  j.entries = [attempt(9, 2)];
+  assert.deepEqual(sheetsTouched(attempt(9, 2), j), []);
+  assert.deepEqual(refusedProposals([attempt(9, 2)]), [2]);
+  // Several in one event: each proposal once, in the order they came.
+  assert.deepEqual(refusedProposals([attempt(9, 3), attempt(10), attempt(11, 2), attempt(12, 3)]), [3, 2]);
+  // A proposal kept, discarded, or an undo, is no refusal.
+  const others: Entry[] = [
+    { entry: 13, kind: 'change_set', at, landed_on: SHEETS, proposal: 4, proposed_by: 'Assistant', kept_by: 'drafter' },
+    { entry: 14, kind: 'discard', at, proposal: 5, proposed_by: 'Assistant', discarded_by: 'drafter' },
+    { entry: 15, kind: 'undo', at, undid: [13] },
+  ];
+  assert.deepEqual(refusedProposals(others), []);
+  assert.deepEqual(refusedProposals([...others, attempt(16, 6)]), [6]);
+});
+
+test('#215: a proposal asked for again takes no reply asked for before, and leaves the others alone', () => {
+  const key = ghostKey(2, 0, 'dp-ld-101', 'Model', '0:3');
+  assert.equal(key, '2|0|DP-LD-101|MODEL|0:3');
+  // Of proposal 2 on any sheet, layout, revision or generation; never of 12.
+  assert.ok(ghostOf(key, [2]));
+  assert.ok(ghostOf(ghostKey(2, 4, 'DP-LD-202', '', '1:9'), [3, 2]));
+  assert.ok(!ghostOf(key, [12]));
+  assert.ok(!ghostOf(ghostKey(12, 0, 'DP-LD-101', '', '0:3'), [2]));
+  assert.ok(!ghostOf(key, []));
+
+  // Asked for at revision 0, on the set as it is now: current.
+  const revisions = new Map<number, number>();
+  assert.ok(ghostCurrent(key, 2, revisions, '0:3'));
+  // The set changed since: old.
+  assert.ok(!ghostCurrent(key, 2, revisions, '0:4'));
+  // Refused, and asked for again: the reply asked for before comes too
+  // late, and is not taken for the one asked for since.
+  revisions.set(2, 1);
+  assert.ok(!ghostCurrent(key, 2, revisions, '0:3'));
+  assert.ok(ghostCurrent(ghostKey(2, 1, 'DP-LD-101', 'Model', '0:3'), 2, revisions, '0:3'));
+  // Another proposal's, asked for before, still stands.
+  assert.ok(ghostCurrent(ghostKey(3, 0, 'DP-LD-101', 'Model', '0:3'), 3, revisions, '0:3'));
 });
 
 test('the event stream’s proposals come as their own event', () => {

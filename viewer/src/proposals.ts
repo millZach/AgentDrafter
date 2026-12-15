@@ -7,7 +7,7 @@
 // change it marks. Plain functions, tested without a browser.
 
 import { previewVerdicts, type PreviewReport } from './frame.ts';
-import { capital, operationsTitle, whoWords, type JournalReport, type Operation } from './journal.ts';
+import { capital, operationsTitle, whoWords, type Entry, type JournalReport, type Operation } from './journal.ts';
 
 /** A waiting proposal, as `proposals` lists it. */
 export interface Proposal {
@@ -46,6 +46,34 @@ export function tabCounts(proposals: readonly Proposal[]): Map<string, number> {
   for (const p of proposals) for (const s of p.sheets) counts.set(s.toUpperCase(), (counts.get(s.toUpperCase()) ?? 0) + 1);
   return counts;
 }
+
+/**
+ * The proposals the failed attempts among `entries` name, each once, in
+ * the order they came: keeps the set refused, through any interface
+ * (#215). Such an attempt touches no sheet, so nothing else asks for its
+ * proposal's drawing again.
+ */
+export function refusedProposals(entries: readonly Entry[]): number[] {
+  const out: number[] = [];
+  for (const e of entries) if (e.kind === 'failed_attempt' && e.proposal !== undefined && !out.includes(e.proposal)) out.push(e.proposal);
+  return out;
+}
+
+/**
+ * The key a proposal's drawing on a sheet is kept by,
+ * `proposal|revision|SHEET|LAYOUT|generation`. Its revision moves on each
+ * time it is asked for again, as after a keep refused (#215), so a reply
+ * asked for before then is not taken for the one asked for since.
+ */
+export const ghostKey = (proposal: number, revision: number, sheet: string, layout: string, generation: string): string =>
+  `${proposal}|${revision}|${sheet.toUpperCase()}|${layout.toUpperCase()}|${generation}`;
+
+/** Whether the drawing kept by `key` is of one of `proposals`, on any sheet or layout, of any revision or generation. */
+export const ghostOf = (key: string, proposals: readonly number[]): boolean => proposals.some((n) => key.startsWith(`${n}|`));
+
+/** Whether a reply asked for by `key` is still wanted: of its proposal's revision now, `revisions` holding those moved on, and of the set's generation now. */
+export const ghostCurrent = (key: string, proposal: number, revisions: ReadonlyMap<number, number>, generation: string): boolean =>
+  key.startsWith(`${proposal}|${revisions.get(proposal) ?? 0}|`) && key.endsWith(`|${generation}`);
 
 /** The entries that landed since a proposal was made, in words: `change sets 5 and 6`, `change set 5 and undo 7`. */
 export function sinceWords(changed: readonly number[], journal: JournalReport | null): string {
