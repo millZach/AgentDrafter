@@ -85,7 +85,9 @@
 //            tabs; the set changes under them, which the cards say, and
 //            one is refused now; opened in the band's PROPOSAL form, closed
 //            leaving it waiting, discarded, and kept from a card and from
-//            the band, the journal reading J1; Undo last of a kept one;
+//            the band, the journal reading J1; a keep refused through the
+//            HTTP API and the command line, which its card and its band
+//            then say (#215); Undo last of a kept one;
 //            and on a phone, chips that open into cards, and the peek.
 // - assistant: the assistant's panel (#156), on the fake agent, which a
 //            shim named claude and one named codex start, first on serve's
@@ -5314,13 +5316,42 @@ const checks = {
         // the journal labels it an attempt, and the card asks again and says
         // it is refused now.
         const dwg202 = join(set, 'dwg', 'DP-LD-202.dwg');
-        // Its card, asked for again on the set as it now is, offers Keep.
+        const pvKeep = (words, off) =>
+          page.waitForFunction(([w, o]) => document.querySelector('[data-pv="keep"]')?.textContent === w && document.querySelector('[data-pv="keep"]')?.disabled === o, [words, off], {
+            timeout: 30000,
+          });
+        // #215: refused through another interface, the HTTP API, it touches
+        // no sheet, yet the card says how it stands now.
+        await page.waitForFunction(() => !document.querySelector('[data-pcard="2"] [data-pc="keep"]')?.disabled, null, { timeout: 30000 });
+        chmodSync(dwg202, 0o444);
+        const viaHttp = await http(server.base, 'keep', { set: 'demo-plant', proposal: 2, by: 'Assistant' });
+        assert(!viaHttp.ok, `refused through the HTTP API: ${JSON.stringify(viaHttp)}`);
+        const attemptHttp = await grows(folder, 3, 'A keep refused through the HTTP API');
+        assert(attemptHttp.kind === 'failed_attempt' && attemptHttp.proposal === 2 && !attemptHttp.landed_on, `the attempt: ${JSON.stringify(attemptHttp)}`);
+        await says(page, 2, 'Refused now');
+        assert(await page.locator('[data-pcard="2"] [data-pc="keep"]').isDisabled(), 'Keep is off once a keep elsewhere is refused');
+        // And its band, open on the set as it stands, through the command line.
+        chmodSync(dwg202, 0o644);
+        await page.click('[data-pcard="2"] [data-pc="show"]');
+        await page.waitForSelector('[data-proposal="2"] [data-pv-summary]', { timeout: 30000 });
+        await pvKeep('Keep', false);
+        chmodSync(dwg202, 0o444);
+        const viaCli = agentIn(folder, 'keep', 'demo-plant', '2');
+        assert(!viaCli.ok, `refused through the command line: ${JSON.stringify(viaCli)}`);
+        const attemptCli = await grows(folder, 4, 'A keep refused through the command line');
+        assert(attemptCli.kind === 'failed_attempt' && attemptCli.proposal === 2 && attemptCli.kept_by === 'agent (command line)', `the attempt: ${JSON.stringify(attemptCli)}`);
+        await pvKeep('Nothing can land', true);
+        chmodSync(dwg202, 0o644);
+        await page.locator('[data-pv="close"]').dispatchEvent('click');
+        await page.waitForSelector('[data-pcard="2"]', { timeout: 30000 });
+
+        // Refused from this page. Its card, asked for again on the set as it now is, offers Keep.
         await page.waitForFunction(() => !document.querySelector('[data-pcard="2"] [data-pc="keep"]')?.disabled, null, { timeout: 30000 });
         chmodSync(dwg202, 0o444);
         // The title block's card can sit under the laptop's command bar
         // (#212): clicked on the button itself.
         await page.locator('[data-pcard="2"] [data-pc="keep"]').dispatchEvent('click');
-        const attempt = await grows(folder, 3, 'A refused keep');
+        const attempt = await grows(folder, 5, 'A refused keep');
         assert(attempt.kind === 'failed_attempt' && attempt.proposal === 2 && attempt.kept_by === 'drafter', `the attempt: ${JSON.stringify(attempt)}`);
         assert(!attempt.landed_on, `nothing landed: ${JSON.stringify(attempt.landed_on)}`);
         await says(page, 2, 'Refused now');
@@ -5335,7 +5366,7 @@ const checks = {
         await page.waitForSelector('[data-proposal="2"] [data-pv-summary]', { timeout: 30000 });
         await page.waitForFunction(() => !document.querySelector('[data-pv="keep"]')?.disabled, null, { timeout: 30000 });
         await page.click('[data-pv="keep"]');
-        const second = await grows(folder, 4, 'Keep from the band');
+        const second = await grows(folder, 6, 'Keep from the band');
         assert(second.kind === 'change_set' && second.proposal === 2 && second.kept_by === 'drafter', `kept from the band: ${JSON.stringify(second)}`);
         await page.waitForSelector(`.va-journal [data-entry="${second.entry}"]`);
         await page.waitForFunction(() => document.querySelectorAll('[data-pcard]').length === 0, null, { timeout: 30000 });
@@ -5347,7 +5378,7 @@ const checks = {
 
         // Undone as any change set, as one, and the proposal does not come back.
         await page.click('[data-act="undo"]');
-        const undone = await grows(folder, 5, 'Undo last');
+        const undone = await grows(folder, 7, 'Undo last');
         assert(undone.kind === 'undo' && undone.state === 'done' && JSON.stringify(undone.undid) === JSON.stringify([second.entry]), `undone: ${JSON.stringify(undone)}`);
         await sleep(500);
         assert(waiting(folder).length === 0 && (await page.locator('[data-pcard]').count()) === 0, 'the proposal does not come back');

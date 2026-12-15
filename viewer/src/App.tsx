@@ -156,10 +156,14 @@ import {
 } from './guides.ts';
 import {
   cardLines,
+  ghostCurrent,
+  ghostKey as ghostKeyOf,
+  ghostOf,
   onSheet,
   peekWords,
   proposalTitle,
   proposedWords,
+  refusedProposals,
   staleWords,
   standing,
   tabCounts,
@@ -931,6 +935,10 @@ function DrawingWorkspace({
   const journalReadNow = useRef(false);
   const previewOpen = useRef(false);
   previewOpen.current = !!preview;
+  // The proposal open in the band, if any, for the journal's event to draw
+  // its band again when a keep of it is refused elsewhere (#215).
+  const openProposalId = useRef<number | null>(null);
+  openProposalId.current = preview?.proposal?.proposal ?? null;
   const previewKeys = useRef(0);
   // The proposals waiting (#155), from the server's event stream, and the
   // numbers of those seen, so a new one is said in a toast.
@@ -949,10 +957,13 @@ function DrawingWorkspace({
   const guideBanner = useRef<HTMLDivElement>(null);
   const [bannerHeight, setBannerHeight] = useState(0);
   // Each waiting proposal drawn on the sheet shown as it would leave it,
-  // by `proposal|SHEET|LAYOUT|generation`, and those asked for.
+  // by `proposal|revision|SHEET|LAYOUT|generation`, and those asked for;
+  // and each proposal's revision, which moves on each time it is asked
+  // for again, as after a keep refused (#215).
   const [ghostReplies, setGhostReplies] = useState<ReadonlyMap<string, GhostReply>>(new Map());
   const ghostAsked = useRef(new Set<string>());
   const ghostGeneration = useRef('');
+  const ghostRevisions = useRef(new Map<number, number>());
   // On a phone, the proposal whose chip is opened into its card.
   const [chipOpen, setChipOpen] = useState<number | null>(null);
   // While a keep or a discard is on its way.
@@ -1314,6 +1325,17 @@ function DrawingWorkspace({
     versionsNow.current = next;
     setVersions(next);
   }, []);
+  // Refused: what the proposals `numbers` were drawn as is old, on every
+  // sheet and layout, so each is asked for again, and its card says how it
+  // stands now. Its revision moves on, so a reply asked for before is not
+  // taken for the new one (#215).
+  const redrawProposals = useCallback((numbers: readonly number[]) => {
+    if (!numbers.length) return;
+    for (const n of numbers) ghostRevisions.current.set(n, (ghostRevisions.current.get(n) ?? 0) + 1);
+    for (const key of [...ghostAsked.current]) if (ghostOf(key, numbers)) ghostAsked.current.delete(key);
+    setGhostReplies((m) => new Map([...m].filter(([key]) => !ghostOf(key, numbers))));
+    setGhostNonce((k) => k + 1);
+  }, []);
 
   // The checker's findings, sheet by sheet: all of them once, then those
   // of the sheets each new entry touched. Skip strict `check` on damaged
@@ -1497,6 +1519,15 @@ function DrawingWorkspace({
         for (const e of theirs) journalDrew.current.add(e.entry);
         const others = [...new Set(theirs.flatMap((e) => sheetsTouched(e, report)).map(upper))];
         drawAgain(others);
+        // A keep refused through another interface touches no sheet, yet
+        // what its proposal's card and band said is old: both are asked for
+        // again (#215). One refused from this page was on its reply.
+        const refused = refusedProposals(theirs);
+        if (refused.length) {
+          redrawProposals(refused);
+          const open = openProposalId.current;
+          if (open !== null && refused.includes(open)) redrawPreview();
+        }
         const last = fresh.at(-1) as Entry;
         const landed = [...fresh].reverse().find((e) => e.kind === 'change_set' && (e.landed_on?.length ?? 0) > 0);
         // A change set that lands is marked, and its marks pulse, unless the
@@ -1569,7 +1600,7 @@ function DrawingWorkspace({
       proposalsSeen.current = null;
       guidesSeen.current = null;
     };
-  }, [source, isDwg, isSheet, token, check, toastFor, log, drawAgain, redrawPreview, triggerDwgRead]);
+  }, [source, isDwg, isSheet, token, check, toastFor, log, drawAgain, redrawPreview, redrawProposals, triggerDwgRead]);
 
   // The objects the focused entry changed on the sheet shown, marked.
   const focusedEntry = journal?.entries.find((e) => e.entry === focused);
@@ -2595,19 +2626,13 @@ function DrawingWorkspace({
     setChipOpen(null);
     setProposalBusy(true);
     void sendChange({ change_set: p.change_set as ToolSend['change_set'], what: `Proposal ${p.proposal}`, sheets: p.sheets }, p.proposal)
-      .then((landed) => (landed ? endedHere(p.proposal) : redrawProposal(p.proposal)))
+      .then((landed) => (landed ? endedHere(p.proposal) : redrawProposals([p.proposal])))
       .finally(() => setProposalBusy(false));
   }
   // Kept or discarded: its card goes on the command's reply, not waiting
-  // for the stream. Refused: what it was drawn as is old, so it is asked
-  // for again, and its card says how it stands now.
+  // for the stream. Refused: it is drawn again (`redrawProposals`).
   function endedHere(n: number) {
     setProposals((ps) => ps.filter((x) => x.proposal !== n));
-  }
-  function redrawProposal(n: number) {
-    for (const key of [...ghostAsked.current]) if (key.startsWith(`${n}|`)) ghostAsked.current.delete(key);
-    setGhostReplies((m) => new Map([...m].filter(([key]) => !key.startsWith(`${n}|`))));
-    setGhostNonce((k) => k + 1);
   }
   function discardProposal(p: Proposal) {
     if (at !== null) {
@@ -2693,7 +2718,8 @@ function DrawingWorkspace({
   const here = ghostsOn && summary ? onSheet(proposals, summary.sheet) : [];
   const ghostAt = `${epoch}:${versions[ANY] ?? 0}`;
   ghostGeneration.current = ghostAt;
-  const ghostKey = (p: Proposal) => `${p.proposal}|${upper(summary?.sheet ?? '')}|${upper(summary?.layout ?? '')}|${ghostAt}`;
+  const ghostKey = (p: Proposal) =>
+    ghostKeyOf(p.proposal, ghostRevisions.current.get(p.proposal) ?? 0, summary?.sheet ?? '', summary?.layout ?? '', ghostAt);
   const wantedGhosts = here.map(ghostKey).join(' ');
   useEffect(() => {
     if (!ghostsOn || !summary) return;
@@ -2705,8 +2731,10 @@ function DrawingWorkspace({
       ghostAsked.current.add(key);
       const input: Record<string, unknown> = { source, sheet: summary.sheet, change_set: p.change_set, all_or_none: true };
       if (summary.layout) input.layout = summary.layout;
+      // A reply asked for before the set changed, or before the proposal
+      // was asked for again, is not kept.
       const done = (got: GhostReply) => {
-        if (!key.endsWith(`|${ghostGeneration.current}`)) return;
+        if (!ghostCurrent(key, p.proposal, ghostRevisions.current, ghostGeneration.current)) return;
         setGhostReplies((m) => keep(m).set(key, got));
       };
       run('display-list', input, token).then(
