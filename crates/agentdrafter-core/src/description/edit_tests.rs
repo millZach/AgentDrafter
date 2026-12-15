@@ -54,6 +54,74 @@ fn moving_an_object_rewrites_its_line_alone() {
 }
 
 #[test]
+fn a_list_item_can_start_after_comments_and_blank_lines() {
+    let list = ObjectList::Template;
+    let sibling = "  - # keep - this\n    circle: {center: [2, 1, 0], radius: 1, id: 'b'}\n";
+    for prefix in [
+        "  - # tank\n",
+        "  - # tank - A\n",
+        "  -\n    # tank\n\n# a second comment -\n",
+        "  - # réservoir\r\n\r\n    # tank - A\r\n",
+    ] {
+        let nl = if prefix.contains('\r') { "\r\n" } else { "\n" };
+        let header = format!("objects:{nl}");
+        let tank = format!("{prefix}    circle: {{center: [1, 1, 0], radius: 1, id: a}}{nl}");
+        let sibling = sibling.replace('\n', nl);
+        let text = format!("{header}{tank}{sibling}");
+
+        let mut edited = file(&text);
+        edited
+            .move_by(list, 0, [3.0, 0.0, 0.0], Unit::Mm, 0)
+            .unwrap();
+        assert_eq!(
+            edited.new_text().unwrap().unwrap(),
+            text.replace("[1, 1, 0]", "[4, 1, 0]")
+        );
+
+        let mut added = file(&text);
+        let circle = keys(json!({"center": [3, 1, 0], "radius": 1, "id": "c"}));
+        added.add(list, "circle", &circle, 0).unwrap();
+        assert_eq!(
+            added.new_text().unwrap().unwrap(),
+            format!("{text}  - circle: {{center: [3, 1, 0], radius: 1, id: c}}{nl}")
+        );
+
+        let mut reordered = file(&text);
+        reordered.reorder(list, &[1, 0], 0).unwrap();
+        assert_eq!(
+            reordered.new_text().unwrap().unwrap(),
+            format!("{header}{sibling}{tank}")
+        );
+
+        let mut deleted = file(&text);
+        deleted.delete(list, 0, 0);
+        assert_eq!(
+            deleted.new_text().unwrap().unwrap(),
+            format!("{header}{sibling}")
+        );
+    }
+}
+
+#[test]
+fn a_block_row_value_can_start_after_comments_and_blank_lines() {
+    let text = "rows:
+  - values:
+      NOTES: # keep this
+        # and this
+
+        |-
+          FIRST
+          SECOND
+";
+    let mut record = file(text);
+    record.set_row_value(0, "NOTES", "NEW").unwrap();
+    assert_eq!(
+        record.new_text().unwrap().unwrap(),
+        text.replace("|-\n          FIRST\n          SECOND", "NEW")
+    );
+}
+
+#[test]
 fn a_block_object_keeps_its_layout_and_its_quotes() {
     let mut record = file(TEMPLATE);
     record

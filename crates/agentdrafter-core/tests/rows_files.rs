@@ -13,7 +13,7 @@ use agentdrafter_core::{
     build_set_with, change_with, display_list, plot_set_with, plot_with, query_with, undo, Answer,
     ChangeRequest, DisplayListRequest, ErrorCode, PageFrom, PlotRequest, PlotSetRequest, Query,
     QueryRequest, Reply, Selection, SetBuildRequest, SetReport, Settings, SourceKind, UndoRequest,
-    JOURNAL_FILE,
+    JOURNAL_FILE, MARK_FILE,
 };
 use serde_json::json;
 
@@ -598,6 +598,145 @@ fn a_change_set_on_sheets_of_two_rows_files_writes_each_and_undoes_byte_for_byte
     });
     assert!(undone.ok, "{:#?}", undone.error);
     assert!(snapshot(&set) == before, "the undo puts every file back");
+}
+
+#[test]
+fn a_change_finds_a_tank_after_its_list_comment_and_undoes_byte_for_byte() {
+    let set = two_kinds("commented-objects");
+    let areas = set.join("rows/areas.yaml");
+    let text = fs::read_to_string(&areas)
+        .unwrap()
+        .replacen("- circle:", "- # tank\n        circle:", 1)
+        .replacen(
+            "- text:",
+            "- # label\n\n        # keep this - too\n        text:",
+            1,
+        );
+    fs::write(&areas, &text).unwrap();
+    built(&set);
+    let before = snapshot(&set);
+
+    let reply = change_with(
+        &ChangeRequest {
+            set: set.clone(),
+            change_set: json!({"operations": [
+                {"op": "move", "target": {"id": "AREA-101/tank"}, "by": [1, 0, 0]}
+            ]}),
+            dry_run: false,
+        },
+        &Settings::default(),
+    );
+    assert!(reply.ok, "{reply:#?}");
+    let report = reply.result.unwrap();
+    assert_eq!((report.landed, report.failed), (1, 0));
+    assert_eq!(
+        fs::read_to_string(areas).unwrap(),
+        text.replace("center: [6, 5.5, 0]", "center: [7, 5.5, 0]")
+    );
+    let undone = undo(&UndoRequest {
+        set: set.clone(),
+        change_set: report.journal_entry.unwrap(),
+        newest_seen: None,
+        dry_run: false,
+    });
+    assert!(undone.ok, "{:#?}", undone.error);
+    assert!(snapshot(&set) == before);
+}
+
+// The reader accepts the explicit key. Expanding [] to a block sequence
+// would leave `? objects:`, which fails the rewriter's read-back check.
+const AREAS_WITH_EXPLICIT_KEY: &str = "rows:
+  - sheet: AREA-101
+    template: templates/area.yaml
+    values: {TITLE: AREA, DWG_NO: AREA-101, REV: A}
+    ? objects
+    : []
+  - {sheet: AREA-102, template: templates/area.yaml, values: {TITLE: OTHER, DWG_NO: AREA-102, REV: A}}
+";
+
+#[test]
+fn a_rows_rewrite_failure_leaves_another_files_operations_and_build_alone() {
+    let set = two_kinds("rewrite-failure");
+    let areas = set.join("rows/areas.yaml");
+    fs::write(&areas, AREAS_WITH_EXPLICIT_KEY).unwrap();
+    built(&set);
+    let area_dwg = set.join("dwg/AREA-101.dwg");
+    let schedule_dwg = set.join("dwg/SCHED-201.dwg");
+    let area_before = fs::read(&area_dwg).unwrap();
+    let schedule_before = fs::read(&schedule_dwg).unwrap();
+
+    // replace_text must read the schedule after the area edit, before
+    // validation reads the final records of both sheets.
+    let reply = change_with(
+        &ChangeRequest {
+            set: set.clone(),
+            change_set: json!({"operations": [
+                {"op": "add_circle", "sheet": "AREA-101", "center": [5, 5, 0], "radius": 1},
+                {"op": "replace_text", "sheets": ["SCHED-201"], "in": ["text"],
+                 "find": "AREA SHEET SCHEDULE", "replace": "NEW SCHEDULE"}
+            ]}),
+            dry_run: false,
+        },
+        &Settings::default(),
+    );
+    let report = reply.result.expect("a report for both sheets");
+    assert_eq!((report.landed, report.failed), (1, 1), "{report:#?}");
+    let area = &report.sheets[0];
+    assert_eq!(area.sheet, "AREA-101");
+    assert!(!area.ok);
+    let error = area.error.as_ref().unwrap();
+    assert_eq!(error.code, ErrorCode::WriteFailed);
+    assert_eq!(
+        in_set(&set, error.file.as_deref().unwrap()),
+        "rows/areas.yaml"
+    );
+    assert!(error
+        .message
+        .contains("does not read back as the edit made it"));
+    assert_eq!(fs::read_to_string(areas).unwrap(), AREAS_WITH_EXPLICIT_KEY);
+    assert!(fs::read(area_dwg).unwrap() == area_before);
+
+    let schedule = &report.sheets[1];
+    assert_eq!(schedule.sheet, "SCHED-201");
+    assert!(schedule.ok && schedule.dwg_written);
+    assert!(fs::read_to_string(set.join("rows/schedules.yaml"))
+        .unwrap()
+        .contains("TITLE: NEW SCHEDULE"));
+    assert!(fs::read(schedule_dwg).unwrap() != schedule_before);
+    let mark = report.inconsistent.unwrap();
+    assert_eq!(mark.failures.len(), 1);
+    assert_eq!(mark.failures[0].sheet, "AREA-101");
+    assert_eq!(mark.failures[0].landed_on, ["SCHED-201"]);
+    assert!(fs::read_to_string(set.join(MARK_FILE))
+        .unwrap()
+        .contains("AREA-101"));
+}
+
+#[test]
+fn a_sole_rows_files_rewrite_failure_is_reported_on_each_touched_sheet() {
+    let set = two_kinds("sole-rewrite-failure");
+    rows_are(&set, "rows/areas.yaml");
+    fs::write(set.join("rows/areas.yaml"), AREAS_WITH_EXPLICIT_KEY).unwrap();
+    built(&set);
+    let before = snapshot(&set);
+    let reply = change_with(
+        &ChangeRequest {
+            set: set.clone(),
+            change_set: json!({"operations": [
+                {"op": "add_circle", "sheet": "AREA-101", "center": [5, 5, 0], "radius": 1},
+                {"op": "change", "target": {"id": "AREA-102/heading"}, "set": {"contents": "NEW"}}
+            ]}),
+            dry_run: false,
+        },
+        &Settings::default(),
+    );
+    let report = reply.result.expect("a sheet failure has a report");
+    assert_eq!((report.landed, report.failed), (0, 2));
+    for sheet in &report.sheets {
+        assert!(!sheet.ok);
+        assert_eq!(sheet.error.as_ref().unwrap().code, ErrorCode::WriteFailed);
+    }
+    assert!(snapshot(&set) == before);
 }
 
 /// Makes a link at `link` to the folder or file `target`; false, with a
