@@ -343,6 +343,28 @@ fn the_nearest_snap_finds_the_edge_of_a_polyline_with_width_not_a_hatch() {
 }
 
 #[test]
+fn the_nearest_snap_finds_the_long_edge_of_a_very_thin_polyline() {
+    let source = scratch("thin").join("sheet.yaml");
+    std::fs::write(
+        &source,
+        "units: mm
+objects:
+  - polyline: {id: thin, points: [[0, 0, 0], [20000, 0, 0]], width: 0.01}
+",
+    )
+    .unwrap();
+    let report = with_snaps(&source, None);
+    let thin = place_of(&report, "thin");
+    let named = outlines(&report.display_list, report.edges.as_ref().unwrap());
+    for y in [0.005, 0.02] {
+        assert_eq!(
+            nearest(&report.display_list, &named, [10000.0, y], 0.1),
+            Some((thin, [10000.0, 0.005]))
+        );
+    }
+}
+
+#[test]
 fn an_insert_gives_no_snaps_on_its_blocks_geometry_the_page_does_not_draw() {
     let dir = scratch("frozen");
     std::fs::write(

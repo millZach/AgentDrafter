@@ -298,28 +298,22 @@ pub fn outlines(list: &DisplayList, edges: &[usize]) -> Vec<Outline> {
 /// end, a seam, has the fill on both sides: it is no edge of what is drawn,
 /// and neither is an edge inside another contour.
 pub(crate) fn fill_outline(rule: FillRule, contours: &[Vec<Point2>]) -> Vec<(Point2, Point2)> {
+    // In fractions of the edge's length, for both touching and repeated cuts.
+    const CUT_TOL: f64 = 8.0 * f64::EPSILON;
     let edges: Vec<(Point2, Point2)> = contours
         .iter()
-        .filter(|ring| ring.len() >= 2)
+        .filter(|ring| ring.len() >= 3)
         .flat_map(|ring| (0..ring.len()).map(move |i| (ring[i], ring[(i + 1) % ring.len()])))
         .filter(|(a, b)| a != b)
         .collect();
-    let Some(bounds) = Bounds::of(edges.iter().flat_map(|(a, b)| [*a, *b])) else {
-        return Vec::new();
-    };
-    let size = (bounds.max[0] - bounds.min[0])
-        .max(bounds.max[1] - bounds.min[1])
-        .max(f64::MIN_POSITIVE);
-    // How near a point is to lie on an edge, and how far either side of an
-    // edge the fill is looked for.
-    let on = size * 1e-9;
-    let side = size * 1e-6;
     let mut out = Vec::new();
     for (n, &(a, b)) in edges.iter().enumerate() {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let length = dx.hypot(dy);
         // Where other edges cross or touch it cut it into pieces, each
-        // wholly an edge of the fill or not.
+        // wholly an edge of the fill or not. Allow only for roundoff on
+        // this edge, or the opposite corner of a thin band can cut it.
+        let on = CUT_TOL * length;
         let mut cuts = vec![0.0, 1.0];
         for (m, &(c, d)) in edges.iter().enumerate() {
             if m == n
@@ -347,19 +341,64 @@ pub(crate) fn fill_outline(rule: FillRule, contours: &[Vec<Point2>]) -> Vec<(Poi
         }
         cuts.retain(|t| (0.0..=1.0).contains(t));
         cuts.sort_by(f64::total_cmp);
-        cuts.dedup_by(|x, y| (*x - *y).abs() <= 1e-12);
-        let normal = [-dy / length * side, dx / length * side];
+        cuts.dedup_by(|x, y| (*x - *y).abs() <= CUT_TOL);
+        let tangent = [dx / length, dy / length];
         let at = |t: f64| [a[0] + t * dx, a[1] + t * dy];
         for pair in cuts.windows(2) {
-            let mid = at((pair[0] + pair[1]) / 2.0);
-            let left = inside([mid[0] + normal[0], mid[1] + normal[1]], rule, contours);
-            let right = inside([mid[0] - normal[0], mid[1] - normal[1]], rule, contours);
-            if left != right {
-                out.push((at(pair[0]), at(pair[1])));
+            let (p, q) = (at(pair[0]), at(pair[1]));
+            let mid = (pair[0] + pair[1]) / 2.0 * length;
+            if p != q && separates_fill(rule, &edges, a, tangent, mid) {
+                out.push((p, q));
             }
         }
     }
     out
+}
+
+/// Cast a ray to the right from the piece's midpoint. Only edges along
+/// the piece can pass through that point after the cuts. They change the
+/// winding from the right side to the left, cancelling at a shared seam.
+fn separates_fill(
+    rule: FillRule,
+    edges: &[(Point2, Point2)],
+    a: Point2,
+    [tx, ty]: Point2,
+    mid: f64,
+) -> bool {
+    // In coordinates along the edge and to its right, the midpoint is
+    // (mid, 0) from a. Work locally to keep it on the edge far from the origin.
+    let project = |p: Point2| {
+        let (x, y) = (p[0] - a[0], p[1] - a[1]);
+        let v = x * tx + y * ty - mid;
+        let (sx, sy) = (x * ty, y * tx);
+        let s = sx - sy;
+        // Bound roundoff in the projection independently of the fill's size.
+        let col_tol = 4.0 * f64::EPSILON * (sx.abs() + sy.abs());
+        (v, s, s.abs() <= col_tol)
+    };
+    let (mut right, mut delta) = (0, 0);
+    for &(c, d) in edges {
+        let (vc, sc, c_on_line) = project(c);
+        let (vd, sd, d_on_line) = project(d);
+        // As in inside(), count a crossing at a vertex only once.
+        if (vc <= 0.0) == (vd <= 0.0) {
+            continue;
+        }
+        let dir = if vd > vc { 1 } else { -1 };
+        if c_on_line && d_on_line {
+            delta += dir;
+        } else {
+            let alpha = -vc / (vd - vc);
+            if sc + alpha * (sd - sc) > 0.0 {
+                right += dir;
+            }
+        }
+    }
+    let filled = |winding: i32| match rule {
+        FillRule::NonZero => winding != 0,
+        FillRule::EvenOdd => winding & 1 != 0,
+    };
+    filled(right + delta) != filled(right)
 }
 
 /// The point of a stroke drawn on the page itself nearest `at`, within
@@ -536,6 +575,119 @@ mod tests {
             .pieces
             .iter()
             .all(|(a, b)| !(a[0] == 10.0 && b[0] == 10.0)));
+    }
+
+    #[test]
+    fn nearest_keeps_both_long_edges_of_a_very_thin_polyline() {
+        for width in [0.01, 1e-4, 1e-5, 1e-6] {
+            let h = width / 2.0;
+            let mut ring = vec![[0.0, -h], [20000.0, -h], [20000.0, h], [0.0, h]];
+            for _ in 0..2 {
+                let sheet = list(vec![Item {
+                    shape: Shape::Fill {
+                        rule: FillRule::NonZero,
+                        contours: vec![ring.clone()],
+                    },
+                    ..square(0, [0.0, 0.0], 1.0)
+                }]);
+                let named = outlines(&sheet, &[0]);
+                for (y, edge) in [(h, h), (0.006, h), (-0.006, -h)] {
+                    assert_eq!(
+                        nearest(&sheet, &named, [10000.0, y], 0.1),
+                        Some((0, [10000.0, edge])),
+                        "{ring:?}"
+                    );
+                }
+                ring.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn rotated_thin_segments_keep_their_long_edges_and_drop_the_seam() {
+        let (sin, cos) = 37f64.to_radians().sin_cos();
+        let rotate = |x, y| [x * cos - y * sin, x * sin + y * cos];
+        let join = rotate(10000.0, 0.0);
+        for (end, width) in [
+            (rotate(20000.0, 0.0), 0.01),
+            (rotate(10000.0, 10000.0), 0.01),
+            (rotate(10000.0, 10000.0), 1e-6),
+        ] {
+            let drawn = super::super::polyline::draw(
+                &[[0.0, 0.0], join, end],
+                false,
+                |_| 0.0,
+                |_| [width; 2],
+                None,
+                1e-6,
+            );
+            let pieces = fill_outline(FillRule::NonZero, &drawn.fills);
+            // Four long edges and the two end caps. Nothing at the shared end.
+            assert_eq!(pieces.len(), 6, "{pieces:?}");
+            assert_eq!(
+                pieces
+                    .iter()
+                    .filter(|&&(a, b)| distance(a, b) > 9999.0)
+                    .count(),
+                4
+            );
+            assert!(pieces
+                .iter()
+                .all(|&(a, b)| to_segment(join, a, b) > width * 0.4));
+        }
+    }
+
+    #[test]
+    fn a_nested_contour_is_an_outline_only_when_it_makes_a_hole() {
+        let outer = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let inner = vec![[2.0, 2.0], [8.0, 2.0], [8.0, 8.0], [2.0, 8.0]];
+        let mut rings = [outer, inner];
+        // Both anticlockwise, then the inner one clockwise.
+        assert_eq!(
+            fill_outline(FillRule::NonZero, &rings),
+            fill_outline(FillRule::NonZero, &rings[..1])
+        );
+        assert_eq!(fill_outline(FillRule::EvenOdd, &rings).len(), 8);
+        rings[1].reverse();
+        assert_eq!(fill_outline(FillRule::NonZero, &rings).len(), 8);
+        assert_eq!(fill_outline(FillRule::EvenOdd, &rings).len(), 8);
+    }
+
+    #[test]
+    fn a_very_narrow_overlap_cuts_a_long_edge_twice() {
+        let band = vec![[0.0, 0.0], [20000.0, 0.0], [20000.0, 1.0], [0.0, 1.0]];
+        let (left, right) = (10000.0 - 5e-9, 10000.0 + 5e-9);
+        let across = vec![[left, -1.0], [right, -1.0], [right, 2.0], [left, 2.0]];
+        let rings = [band, across];
+        // The short piece between the cuts is inside the union, but on
+        // the edge of a hole under the even-odd rule.
+        let on_edge = |rule| {
+            fill_outline(rule, &rings)
+                .iter()
+                .any(|&(a, b)| to_segment([10000.0, 0.0], a, b) == 0.0)
+        };
+        assert!(!on_edge(FillRule::NonZero));
+        assert!(on_edge(FillRule::EvenOdd));
+    }
+
+    #[test]
+    fn a_ray_through_a_vertex_of_another_contour_counts_it_once() {
+        // The ray down from (5, 0) enters the triangle exactly at its tip.
+        let square = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let triangle = vec![[3.0, -4.0], [5.0, -1.0], [7.0, -4.0]];
+        let rings = [square, triangle];
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            let pieces = fill_outline(rule, &rings);
+            assert!(pieces.contains(&([0.0, 0.0], [10.0, 0.0])));
+            assert_eq!(pieces.len(), 7);
+        }
+    }
+
+    #[test]
+    fn a_two_point_ring_and_repeated_vertices_do_not_cut_the_outline() {
+        let square = vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0], [0.0, 0.0]];
+        let line = vec![[2.0, -1.0], [2.0, 5.0]];
+        assert_eq!(fill_outline(FillRule::NonZero, &[square, line]).len(), 4);
     }
 
     use super::super::{Color, Item};
