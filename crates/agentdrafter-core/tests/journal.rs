@@ -51,6 +51,7 @@ fn apply(set: &Path, change_set: Value) -> Reply<ChangeReport> {
         &ChangeRequest {
             set: set.to_owned(),
             change_set,
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -127,6 +128,7 @@ fn the_journal_lists_each_change_set_and_failed_attempt_with_its_operations_and_
         &ChangeRequest {
             set: set.clone(),
             change_set: moved.clone(),
+            newest_seen: None,
             dry_run: true,
         },
         &Settings::default(),

@@ -423,6 +423,7 @@ fn change_set_ops_snaps_queries_transforms_stretch_explode_and_undo() {
         &ChangeRequest {
             set: dir.clone(),
             change_set: cs1,
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -496,6 +497,7 @@ fn change_set_ops_snaps_queries_transforms_stretch_explode_and_undo() {
         &ChangeRequest {
             set: dir.clone(),
             change_set: cs2,
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -591,6 +593,7 @@ fn original_dwg_revision_adds_transforms_and_preserves_untouched() {
         &ReviseRequest {
             set: orig_dwg,
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
             output: Some(rev_out.clone()),
             allow_loss: false,

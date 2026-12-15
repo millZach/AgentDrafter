@@ -565,6 +565,13 @@ impl OriginalJournal {
         Ok(self.read_text()?.map_or_else(Vec::new, |(_, e)| e))
     }
 
+    pub(crate) fn check_change_base(&self, newest_seen: Option<u64>) -> Result<(), Error> {
+        if let Some(seen) = newest_seen {
+            super::check_change_base(&self.read_entries()?, seen)?;
+        }
+        Ok(())
+    }
+
     fn prune(&self, entries: &[Entry]) {
         prune_original_at(self.base_dir_for_fs(), &self.key, entries, self.source_id);
     }

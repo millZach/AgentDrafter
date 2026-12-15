@@ -1419,6 +1419,7 @@ pub(super) fn prepare(
             &ChangeRequest {
                 set: folder.clone(),
                 change_set: json!({ "operations": [op] }),
+                newest_seen: None,
                 dry_run: true,
             },
             settings,

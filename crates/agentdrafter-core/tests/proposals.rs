@@ -107,6 +107,7 @@ fn lands(set: &Path, change_set: Value) -> u64 {
         &ChangeRequest {
             set: set.to_owned(),
             change_set,
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -730,6 +731,7 @@ fn a_keep_lands_nothing_when_any_sheet_it_reaches_would_refuse_it() {
         &ChangeRequest {
             set: set.clone(),
             change_set: both,
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),

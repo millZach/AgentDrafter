@@ -2,7 +2,7 @@
 
 A change set is the operations an agent sends together to change a drawing set (see [`CONTEXT.md`](../CONTEXT.md)): typed operations such as `insert_block` or `set_attribute`, each with its AutoCAD command name as an alias. It lands at once on the working revision. Each sheet takes its part fully or not at all (ADR-0005), and a set where some sheets failed is marked inconsistent until they are fixed. An agent can list the operations with their schemas, and can ask for a dry run.
 
-`agentdrafter change <drawing-set-folder | original.dwg> <change-set.json | -> [--output <revision.dwg>] [--allow-loss] [--dry-run] [--fonts <folder>]... [--no-system-fonts] [--plot-style <name>] [--plot-styles <folder>]... [--no-pdf]` applies a change set written as JSON, from a file or from standard input, and prints one line of JSON. Against a drawing-set folder it calls the core's `change_with`; against an original `.dwg` file it calls `revise_with` and saves a new revision beside the original in its exact DWG version (see [revisions.md](revisions.md)). `agentdrafter operations` lists the operations, and `agentdrafter schema change-set` prints the change set's JSON Schema.
+`agentdrafter change <drawing-set-folder | original.dwg> <change-set.json | -> [--output <revision.dwg>] [--allow-loss] [--newest-seen <entry>] [--dry-run] [--fonts <folder>]... [--no-system-fonts] [--plot-style <name>] [--plot-styles <folder>]... [--no-pdf]` applies a change set written as JSON, from a file or from standard input, and prints one line of JSON. Against a drawing-set folder it calls the core's `change_with`; against an original `.dwg` file it calls `revise_with` and saves a new revision beside the original in its exact DWG version (see [revisions.md](revisions.md)). `agentdrafter operations` lists the operations, and `agentdrafter schema change-set` prints the change set's JSON Schema.
 
 ## Where a change lands
 
@@ -388,6 +388,12 @@ failures:
 
 **A sheet is cleared by a change set that names it under `fixes` and lands on it.** The change set may hold operations for the sheet or none; either way the sheet is read and built again, and cleared only when it takes its part. A `fixes` naming a sheet the mark does not hold refuses the change set. When the last failure is cleared, the mark is taken away, and its folder when nothing else is in it. **Undoing the change set** puts the mark back as it was before it ([the journal](journal.md#undo)), which clears the failures that change set marked.
 
+## Changing only what you saw
+
+If you read or preview a drawing at [journal](journal.md) entry 7, use `agentdrafter change demo-set edits.json --newest-seen 7` to apply the edit only while 7 is still the newest entry. Use 0 for an empty journal. In HTTP, MCP and Python, pass `newest_seen` alongside `set` and `change_set`. The viewer sends the entry it saw when you confirm **Change all**. Without this option, `change` applies the operations to the current working revision.
+
+A dry run checks the number too. Send the same number again when applying the change. If another entry arrived in between, `change` returns `moved_on` at `newest_seen` before applying any operation. Review the new entries and preview the edit again before resending it.
+
 ## A dry run
 
 `--dry-run`, or `dry_run` in the request, does everything a change set does but write: it applies the operations in memory, reads and builds every sheet they reach, and reports what would land, what would fail, the records that would be written, each object as its record would write it before and after, the row values that would be set, and the mark as it would stand. It changes nothing on disk: no record, no DWG, no output folder and no mark.
@@ -512,6 +518,7 @@ An error from an operation names it, `operation 1 (`add_circle`)`, and the sheet
 | `in_use` | A delete of a layer, linetype or text style that something still uses. |
 | `shared_edit_failed` | The sheet was left as it was because a template edit in its part could not land on another sheet built from the same template, or an edit to a block library on another sheet whose template names it. |
 | `not_a_build`, `write_failed` | The sheet's DWG is not one AgentDrafter built, or cannot be written. |
+| `moved_on` | The newest journal entry differs from `newest_seen`. Nothing changed and the journal records no failed attempt. |
 | `sheets_failed` | Some sheets failed and were left as they were; the others took their part. |
 | `read_failed` | A file of the set, or the mark, cannot be read; or a proposal's file. |
 | `proposal_ended` | A `keep` or a `discard` of a proposal kept or discarded already. |

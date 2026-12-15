@@ -77,6 +77,7 @@ import {
   type ToolOutcome,
   type ToolSend,
   type ToolState,
+  changeInputFor,
   liveLine,
   paperWords,
   promptFor,
@@ -1935,7 +1936,7 @@ function DrawingWorkspace({
         isDwg && readReport && summary
           ? normalizeOriginalChangeSet(s.change_set, readReport.sheet, summary.sheet)
           : s.change_set;
-      const changeInput: Record<string, unknown> = { set: source, change_set: prepared };
+      const changeInput = changeInputFor(source, prepared, s.newestSeen);
       if (isDwg && readReport?.sha256) changeInput.expected_original_sha256 = readReport.sha256;
       if (isDwg && allowLoss) changeInput.allow_loss = true;
       // A proposal kept (#155) lands through `keep`, which records who
@@ -2309,7 +2310,10 @@ function DrawingWorkspace({
       was.guideRunId,
       runNow.current,
     );
-    const toSend = changeSet === was.send.change_set ? was.send : { ...was.send, change_set: changeSet };
+    // Capture the entry with the current preview, before the send waits in
+    // the queue. Our last change may have replied ahead of the journal.
+    const newestSeen = Math.max(journal ? newest(journal) : 0, ownLatest ?? 0);
+    const toSend = { ...was.send, change_set: changeSet, newestSeen };
     const onReply = runId !== undefined ? (reply: ChangeReply) => guideReplied(reply, runId) : undefined;
     // An edit in quick properties that did not land shows its value again.
     void sendChange(toSend, undefined, onReply).then((ok) => ok || setPropsReset((n) => n + 1));

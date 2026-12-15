@@ -146,6 +146,7 @@ fn fillet_and_chamfer_two_objects_radius_zero_polylines_display_list_and_undo() 
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -268,6 +269,7 @@ fn fillet_and_chamfer_refuse_locked_layers_and_bad_inputs() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -296,6 +298,7 @@ fn fillet_and_chamfer_refuse_locked_layers_and_bad_inputs() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -317,6 +320,7 @@ fn fillet_and_chamfer_refuse_locked_layers_and_bad_inputs() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -360,6 +364,7 @@ fn fillet_and_chamfer_work_on_original_dwg_revisions() {
             }),
             output: Some(rev.clone()),
             allow_loss: false,
+            newest_seen: None,
             dry_run: false,
             expected_original_sha256: None,
             plot_style: None,

@@ -1255,7 +1255,9 @@ fn change_does() -> String {
      set that lands on some sheets and fails on others marks the set inconsistent until a later \
      change set names them under fixes. On an original DWG, an original the DWG library could \
      not decode whole is refused unless `allow_loss` is true (recording accepted losses in the \
-     report), and any failed operation refuses the entire change set with nothing written. With \
+     report), and any failed operation refuses the entire change set with nothing written. \
+     `newest_seen` refuses the change with `moved_on` unless it matches the newest journal \
+     entry, without recording a failed attempt. With \
      `dry_run` it reports what it would do and writes nothing. The reply is not ok when a sheet \
      failed or an original was refused. Once landed, the reply's checks are the checker's reply \
      read back from the saved files (or serialized revision bytes); a failed check does not stop \
@@ -1290,6 +1292,11 @@ fn change_input() -> Value {
             "change_set": {
                 "description": change_set_desc,
                 "type": "object",
+            },
+            "newest_seen": {
+                "description": "The newest journal entry the caller saw, or 0 for an empty journal. The change is refused if the newest entry differs.",
+                "type": "integer",
+                "minimum": 0,
             },
             "dry_run": flag("Report what the change set would do, and write nothing."),
             "output": {

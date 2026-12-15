@@ -47,7 +47,7 @@ const BUILD_USAGE: &str =
 const SCHEMA_USAGE: &str =
     "agentdrafter schema [sheet-description | block-library | template | set | rows | change-set]";
 const OPERATIONS_USAGE: &str = "agentdrafter operations";
-const CHANGE_USAGE: &str = "agentdrafter change <drawing-set-folder | original.dwg> <change-set.json | -> [--output <revision.dwg>] [--allow-loss] [--expected-original-sha256 <sha256>] [--dry-run] [--fonts <folder>]... [--no-system-fonts] [--plot-style <name>] [--plot-styles <folder>]... [--no-pdf]";
+const CHANGE_USAGE: &str = "agentdrafter change <drawing-set-folder | original.dwg> <change-set.json | -> [--output <revision.dwg>] [--allow-loss] [--expected-original-sha256 <sha256>] [--newest-seen <entry>] [--dry-run] [--fonts <folder>]... [--no-system-fonts] [--plot-style <name>] [--plot-styles <folder>]... [--no-pdf]";
 const JOURNAL_USAGE: &str = "agentdrafter journal <drawing-set-folder | original.dwg>";
 const UNDO_USAGE: &str =
     "agentdrafter undo <drawing-set-folder | original.dwg> <change-set> [--newest-seen <entry>] [--dry-run]";
@@ -643,6 +643,7 @@ fn parse_change(mut args: Args) -> Result<Value, Error> {
         }
     };
     let mut given: Vec<OsString> = Vec::new();
+    let mut newest_seen: Option<u64> = None;
     let mut dry_run = false;
     let mut output: Option<PathBuf> = None;
     let mut allow_loss = false;
@@ -654,6 +655,21 @@ fn parse_change(mut args: Args) -> Result<Value, Error> {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--dry-run") => dry_run = true,
+            Some("--newest-seen") => {
+                let text = args
+                    .next()
+                    .ok_or_else(|| usage("--newest-seen needs a journal entry's number".into()))?;
+                let entry = entry_number(&text).ok_or_else(|| {
+                    usage(format!(
+                        "--newest-seen takes the journal's newest entry the caller has seen, by \
+                         its number, such as 7, not `{}`",
+                        text.to_string_lossy()
+                    ))
+                })?;
+                if newest_seen.replace(entry).is_some() {
+                    return Err(usage("--newest-seen is given twice".into()));
+                }
+            }
             Some("--allow-loss") => allow_loss = true,
             Some("--no-pdf") => no_pdf = true,
             Some("--expected-original-sha256") => {
@@ -707,6 +723,7 @@ fn parse_change(mut args: Args) -> Result<Value, Error> {
     let request = agentdrafter_core::ReviseRequest {
         set: PathBuf::from(set),
         change_set: read_change_set(&change_set)?,
+        newest_seen,
         dry_run,
         output,
         allow_loss,

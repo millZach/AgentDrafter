@@ -118,6 +118,7 @@ fn each_polar_copy_lands_where_the_preview_draws_it() {
             &ChangeRequest {
                 set: set.clone(),
                 change_set: send.change_set.clone(),
+                newest_seen: None,
                 dry_run: true,
             },
             &Settings::default(),
@@ -185,6 +186,7 @@ fn switching_between_items_and_the_total_keeps_the_preview_where_the_core_lands_
             &ChangeRequest {
                 set: set.clone(),
                 change_set: send.change_set.clone(),
+                newest_seen: None,
                 dry_run: true,
             },
             &Settings::default(),
@@ -294,6 +296,7 @@ fn each_path_copy_lands_where_the_preview_draws_it() {
             &ChangeRequest {
                 set: set.clone(),
                 change_set: send.change_set.clone(),
+                newest_seen: None,
                 dry_run: true,
             },
             &Settings::default(),
@@ -349,6 +352,7 @@ fn near_full_polar_arrays_match_core_and_unturned_hatch_uses_boundary_box() {
             &ChangeRequest {
                 set: set.clone(),
                 change_set: send.change_set.clone(),
+                newest_seen: None,
                 dry_run: true,
             },
             &Settings::default(),
@@ -407,6 +411,7 @@ fn near_full_polar_arrays_match_core_and_unturned_hatch_uses_boundary_box() {
                     }]
                 }]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -466,6 +471,7 @@ fn near_full_polar_arrays_match_core_and_unturned_hatch_uses_boundary_box() {
         &ChangeRequest {
             set,
             change_set: send.change_set.clone(),
+            newest_seen: None,
             dry_run: true,
         },
         &Settings::default(),

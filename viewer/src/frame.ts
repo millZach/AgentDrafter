@@ -407,6 +407,15 @@ export interface ToolSend {
   what: string;
   sheets: string[];
   template?: TemplateEdit;
+  /** The journal entry seen when confirming a template preview. */
+  newestSeen?: number;
+}
+
+/** Only Change all carries the preview's journal entry, including 0 for an empty journal. */
+export function changeInputFor(set: string, changeSet: ToolSend['change_set'], newestSeen?: number): Record<string, unknown> {
+  const input: Record<string, unknown> = { set, change_set: changeSet };
+  if (newestSeen !== undefined) input.newest_seen = newestSeen;
+  return input;
 }
 
 /** Where a quick property's value is written, as its chip says it (`Viewer.props_fields`). */

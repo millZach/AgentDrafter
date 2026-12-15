@@ -297,6 +297,7 @@ fn change_set_group_operations_targeting_and_undo() {
         &ChangeRequest {
             set: set.clone(),
             change_set: cs1,
+            newest_seen: None,
             dry_run: false,
         },
         &no_fonts(),
@@ -355,6 +356,7 @@ fn change_set_group_operations_targeting_and_undo() {
         &ChangeRequest {
             set: set.clone(),
             change_set: cs2,
+            newest_seen: None,
             dry_run: false,
         },
         &no_fonts(),
@@ -394,6 +396,7 @@ fn change_set_group_operations_targeting_and_undo() {
         &ChangeRequest {
             set: set.clone(),
             change_set: cs3,
+            newest_seen: None,
             dry_run: false,
         },
         &no_fonts(),
@@ -465,6 +468,7 @@ groups:
                     {"op": "MOVE", "target": {"id": "orig/c2"}, "by": [5, 0, 0]}
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(rev1.clone()),
             allow_loss: false,
@@ -498,6 +502,7 @@ groups:
                     {"op": "UNGROUP", "name": "EDIT_GRP"}
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(rev2.clone()),
             allow_loss: false,

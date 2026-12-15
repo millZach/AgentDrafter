@@ -132,6 +132,7 @@ fn trim_split_block_boundary_extend_and_undo() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -217,6 +218,7 @@ fn trim_and_extend_refuse_locked_layer_and_missing_crossings() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -238,6 +240,7 @@ fn trim_and_extend_refuse_locked_layer_and_missing_crossings() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -289,6 +292,7 @@ fn trim_and_extend_work_on_original_dwg() {
             }),
             output: Some(dir.join("LOOP-001.rev1.dwg")),
             allow_loss: false,
+            newest_seen: None,
             dry_run: false,
             expected_original_sha256: None,
             plot_style: None,

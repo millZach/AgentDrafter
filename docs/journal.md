@@ -22,6 +22,8 @@ The journal sits beside the [inconsistent mark](change-sets.md#an-inconsistent-s
 
 The journal is written in JSON lines: one entry per line, each a JSON object, added at the end in order and never rewritten, so an agent reads it a line at a time. Each entry has a number, counted from 1, and a change set is undone by its entry's number, which the change set's reply gives as `journal_entry`.
 
+The optional `newest_seen` on `change`, `undo` and `accept` (`--newest-seen <entry>` on the command line) must equal the last entry's number, or 0 if there is no entry yet. Every entry counts, including failed attempts. After recovery, `change` checks the number under the journal lock it holds through commit. A mismatch returns `moved_on` before the attempt begins, so it changes no drawing and takes no journal number. A dry run also checks the number.
+
 A change set's entry, an undo's and an accept's are **written ahead** of their files (Zach's decision of 2026-11-11, [below](#a-commit-that-never-finished)): the entry is added `"state":"pending"` before any file is put in place, and a short line of its own, which names the entry and takes no number, marks it `done` once every file is in place. A failed attempt changed nothing, and is written whole, with no state.
 
 ```json
@@ -196,7 +198,7 @@ An entry cannot be shown once the bytes it needs are gone: when the undo state o
 | `usage` | The command's arguments are wrong, such as a change set that is not a number. |
 | `inconsistent` | An accept: the set is inconsistent. |
 | `checks_failed` | An accept: checks failed, and it was not told to accept despite them. The reply lists them, and nothing was issued. |
-| `moved_on` | An accept: the journal holds an entry newer than `newest_seen`. |
+| `moved_on` | The `newest_seen` sent to `change`, `undo` or `accept` is behind or ahead of the newest journal entry. The refusal records nothing. |
 | `nothing_to_accept` | An accept: the working revision is the one the last accept issued. |
 | `rollback_failed` | Any command on the set: its journal holds an entry a commit that never finished left pending, and it could not be rolled back. Nothing more was changed. Also `display-list` with a change set, a preview, which writes nothing and so rolls nothing back, on a set whose journal holds such an entry or a last line written in part. |
 

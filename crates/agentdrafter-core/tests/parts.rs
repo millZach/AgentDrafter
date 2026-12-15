@@ -90,6 +90,7 @@ fn apply(set: &Path, operations: Value) -> Reply<ChangeReport> {
         &ChangeRequest {
             set: set.to_owned(),
             change_set: json!({ "operations": operations }),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -729,6 +730,7 @@ fn row_value_is_a_row_values_name_in_the_schema_and_the_reader() {
             &ChangeRequest {
                 set: set.clone(),
                 change_set: json!({"operations": [op.clone()]}),
+                newest_seen: None,
                 dry_run: true,
             },
             &Settings::default(),

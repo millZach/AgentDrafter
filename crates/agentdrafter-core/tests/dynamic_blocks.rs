@@ -336,6 +336,7 @@ fn set_block_state_properties_and_insert_block_with_state_and_undo() {
         &ChangeRequest {
             set: dir.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -383,6 +384,7 @@ fn set_block_state_properties_and_insert_block_with_state_and_undo() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,

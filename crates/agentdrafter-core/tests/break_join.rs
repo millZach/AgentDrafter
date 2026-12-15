@@ -148,6 +148,7 @@ fn break_wire_crossing_with_snap_split_circle_join_and_undo() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -264,6 +265,7 @@ fn break_and_join_refuse_locked_layers_and_disconnected_objects() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -290,6 +292,7 @@ fn break_and_join_refuse_locked_layers_and_disconnected_objects() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -334,6 +337,7 @@ fn break_and_join_work_on_original_dwg_revisions() {
             }),
             output: Some(rev.clone()),
             allow_loss: false,
+            newest_seen: None,
             dry_run: false,
             expected_original_sha256: None,
             plot_style: None,

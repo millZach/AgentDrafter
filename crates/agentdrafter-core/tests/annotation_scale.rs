@@ -539,6 +539,7 @@ objects:
         &ChangeRequest {
             set: dir.clone(),
             change_set: cs,
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -586,6 +587,7 @@ objects:
                     { "op": "OBJECTSCALE", "target": { "id": "S-01/edge" }, "annotative": true }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -635,6 +637,7 @@ fn original_dwg_revision_preserves_annotative_objects_and_supports_cannoscale_an
                     { "op": "MOVE", "target": { "id": "plan/room" }, "by": [10, 0, 0] }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(rev1_out.clone()),
             allow_loss: false,
@@ -678,6 +681,7 @@ fn original_dwg_revision_preserves_annotative_objects_and_supports_cannoscale_an
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
             output: Some(rev2_out.clone()),
             allow_loss: false,

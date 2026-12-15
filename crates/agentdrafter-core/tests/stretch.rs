@@ -127,6 +127,7 @@ fn stretch_makes_room_on_loop_sheet_using_snapped_box_lists_touched_and_undoes()
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &settings,
@@ -222,6 +223,7 @@ fn stretch_refuses_explicit_locked_target_and_degenerate_box() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -247,6 +249,7 @@ fn stretch_refuses_explicit_locked_target_and_degenerate_box() {
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: true,
         },
         &settings,
@@ -283,6 +286,7 @@ fn stretch_works_on_original_dwg_revisions() {
             }),
             output: Some(rev.clone()),
             allow_loss: false,
+            newest_seen: None,
             dry_run: false,
             expected_original_sha256: None,
             plot_style: None,

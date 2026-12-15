@@ -364,6 +364,7 @@ objects:
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -414,6 +415,7 @@ objects:
                     }
                 ]
             }),
+            newest_seen: None,
             dry_run: false,
         },
         &Settings::default(),
@@ -516,6 +518,7 @@ objects:
                 ]
             }),
             output: Some(rev1.clone()),
+            newest_seen: None,
             dry_run: false,
             allow_loss: false,
             expected_original_sha256: None,
@@ -577,6 +580,7 @@ objects:
                 ]
             }),
             output: Some(rev2.clone()),
+            newest_seen: None,
             dry_run: false,
             allow_loss: false,
             expected_original_sha256: None,

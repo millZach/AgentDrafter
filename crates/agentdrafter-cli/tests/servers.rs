@@ -645,13 +645,23 @@ fn the_same_change_set_gives_the_same_reply_and_journal_entry_through_every_inte
     let mut mcp = Mcp::start(&mcp_dir);
     mcp.initialize();
 
-    // A template edit, which lands on every sheet, then a change set that
-    // lands on one sheet and fails on another.
-    for (file, ok) in [("move.json", true), ("partial.json", false)] {
-        let input = json!({"set": "demo-set", "change_set": change_set(file)});
-        let (code, by_cli) = cli(&["change", "demo-set", file], &cli_dir);
+    // A template edit, a stale repeat, then a change set that lands on one
+    // sheet and fails on another. Only the two attempts take entry numbers.
+    for (file, seen, error) in [
+        ("move.json", 0, None),
+        ("move.json", 0, Some("moved_on")),
+        ("partial.json", 1, Some("sheets_failed")),
+    ] {
+        let input = json!({"set": "demo-set", "change_set": change_set(file), "newest_seen": seen});
+        let entry = seen.to_string();
+        let (code, by_cli) = cli(
+            &["change", "demo-set", file, "--newest-seen", &entry],
+            &cli_dir,
+        );
         let (status, by_http) = http.run("change", &input);
         let result = mcp.call("change", &input);
+        let ok = error.is_none();
+        assert_eq!(by_cli["error"]["code"].as_str(), error, "{by_cli}");
         assert_eq!(result["isError"], !ok);
         assert_eq!(by_cli["ok"], ok, "{by_cli}");
         assert_eq!((code, status), if ok { (0, 200) } else { (1, 422) });
@@ -688,6 +698,26 @@ fn the_same_change_set_gives_the_same_reply_and_journal_entry_through_every_inte
             by_cli.iter().map(without_times).collect::<Vec<_>>(),
             "the same journal entries, apart from their times"
         );
+    }
+}
+
+#[test]
+fn change_refuses_invalid_or_repeated_newest_seen() {
+    let dir = scratch("change-newest-seen");
+    for options in [
+        &["--newest-seen"][..],
+        &["--newest-seen", "-1"],
+        &["--newest-seen", "0", "--newest-seen", "1"],
+    ] {
+        let mut args = vec!["change", "demo-set", "move.json"];
+        args.extend_from_slice(options);
+        let (code, reply) = cli(&args, &dir);
+        assert_eq!(code, 2, "{reply}");
+        assert_eq!(reply["error"]["code"], "usage");
+        assert!(reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("--newest-seen"));
     }
 }
 

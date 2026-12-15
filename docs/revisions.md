@@ -5,7 +5,7 @@ An [original](../CONTEXT.md) is a DWG someone else drew, such as a plant's drawi
 ```sh
 agentdrafter change P-101.dwg edits.json
 agentdrafter change P-101.dwg edits.json --output P-101.revA.dwg
-agentdrafter change P-101.dwg edits.json --dry-run
+agentdrafter change P-101.dwg edits.json --newest-seen 1 --dry-run
 agentdrafter change P-101.dwg edits.json --allow-loss --no-pdf
 ```
 
@@ -16,13 +16,14 @@ agentdrafter change P-101.dwg edits.json --allow-loss --no-pdf
 | `--output <revision.dwg>` | Where to write the revision DWG (must end `.dwg`, must not be the original or any existing file, symlink, or folder). Without it, `<stem>.rev1.dwg`, `<stem>.rev2.dwg`, ... beside the original, each building on the latest verified active working revision so successive edits accumulate while keeping the original untouched; with `--output`, revises the named `<dwg>` directly. |
 | `--allow-loss` | Allow revising an original the DWG library could not decode whole; accepted losses are recorded in both the reply and `.changes.json` (ADR-0004). |
 | `--expected-original-sha256 <sha256>` | Expected SHA-256 fingerprint of the original `.dwg` bytes; refuses with `changed_by_hand` if the file on disk does not match, even when `--allow-loss` is set (ADR-0004). |
+| `--newest-seen <entry>` | Apply the change only if the newest entry in this original's journal matches the number supplied. Use 0 for an empty journal. A dry run checks it too. |
 | `--dry-run` | Validate, apply in memory, serialize + re-read diff check, and run `check`, writing zero files to disk. |
 | `--plot-style <name>` | CTB plot style name (such as `monochrome.ctb`) for the revision PDF. |
 | `--plot-styles <folder>` | Additional folder to search for CTB plot styles (repeatable). |
 | `--no-pdf` | Skip plotting `<rev-stem>.pdf` beside the revision DWG. |
 | `--fonts <folder>` / `--no-system-fonts` | Font folders for measuring text, checking, and plotting the revision PDF. |
 
-Through the HTTP API, the MCP server and the Python library the command is `change` with `set` pointing at the `.dwg` file, taking the same options (`output`, `allow_loss`, `dry_run`, `plot_style`, `plot_styles`, `no_pdf`, `fonts`, `no_system_fonts`) from the one core registry (ADR-0007). Passing original-only options (`output`, `allow_loss`, `plot_style`, `plot_styles`, `no_pdf`) against a drawing-set folder is refused with `usage`.
+Through the HTTP API, the MCP server and the Python library the command is `change` with `set` pointing at the `.dwg` file, taking the same options (`output`, `allow_loss`, `newest_seen`, `dry_run`, `plot_style`, `plot_styles`, `no_pdf`, `fonts`, `no_system_fonts`) from the one core registry (ADR-0007). Passing original-only options (`output`, `allow_loss`, `plot_style`, `plot_styles`, `no_pdf`) against a drawing-set folder is refused with `usage`.
 
 ## Decode-loss gate & collateral changes (ADR-0004)
 
@@ -75,7 +76,7 @@ agentdrafter undo P-101.dwg 1 [--dry-run]
 agentdrafter accept P-101.dwg [--despite-failed-checks] [--newest-seen <entry>] [--dry-run] [--fonts <folder>]... [--no-system-fonts]
 ```
 
-- **Write-ahead commit & crash recovery:** `change` holds the original's `journal.lock` across recovery, revision generation, atomic non-clobbering placement, and marking the entry `done`, returning `journal_entry` in its reply. Refused or failed non-dry-run revisions record a `failed_attempt` entry without changing any drawing file. `--dry-run` on `change`, `undo`, and `accept` acquires no write lock, creates no `.agentdrafter/originals/` folder, writes no journal entry, and refuses if an unfinished `pending` commit or torn last line exists without mutating disk. If a process stops mid-commit or mid-undo, the next non-dry-run `journal`, `change`, `undo`, or `accept` rolls back the pending entry (removing partially placed revision files or restoring removed revision files from `undo-states/`), marks it `rolled_back`, and reports `rolled_back` in its reply without ever touching the original DWG.
+- **Write-ahead commit & crash recovery:** `change` holds the original's `journal.lock` across recovery, revision generation, atomic non-clobbering placement, and marking the entry `done`, returning `journal_entry` in its reply. After recovery, `change` checks `newest_seen` under that lock. A mismatch returns `moved_on` without writing a revision or recording a failed attempt. Other refusals or failures during revision record a `failed_attempt` entry without changing any drawing file. `--dry-run` on `change`, `undo`, and `accept` acquires no write lock, creates no `.agentdrafter/originals/` folder, writes no journal entry, and refuses if an unfinished `pending` commit or torn last line exists without mutating disk. If a process stops mid-commit or mid-undo, the next non-dry-run `journal`, `change`, `undo`, or `accept` rolls back the pending entry (removing partially placed revision files or restoring removed revision files from `undo-states/`), marks it `rolled_back`, and reports `rolled_back` in its reply without ever touching the original DWG.
 - **`journal <original.dwg>`:** Recovers any unfinished pending commit and returns the original's `JournalReport` (`entries`, `can_undo`, `kept_undo_states`, `undo_state`, `undone_by`, `issued_by`). When an original has no journal yet, returns an empty `JournalReport` without creating any folder or file.
 - **`undo <original.dwg> <change-set> [--dry-run]`:** Uses the same stack-undo rules as a drawing set: undoing entry `N` also undoes every later active revision entry, newest first, removing the revision files (`.dwg`, `.changes.json`, `.pdf`) they created while never modifying or removing the original DWG or following symlinks. Refuses cleanly (changing nothing) if any revision in the range has been issued by `accept`, if any revision file was modified or removed outside AgentDrafter since it was written, or if a target path is a symlink or the original itself.
 - **`accept <original.dwg>`:** Enforces `--newest-seen`, verifies every active un-issued revision DWG still matches its recorded SHA-256, and runs `check` on the latest active revision DWG. Unlike a drawing set (which can issue its unchanged baseline once), an original with no active un-issued revision returns `nothing_to_accept`. If checks fail without `--despite-failed-checks`, reports the findings with `checks_failed` and issues nothing; otherwise records a write-ahead `accept` entry with `via`, `issued`, `failed_checks`, and `revision` (the issued revision DWGs' paths and SHA-256s). Once issued, those revisions cannot be undone.

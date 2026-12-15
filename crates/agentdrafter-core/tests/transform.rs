@@ -85,6 +85,7 @@ fn send(set: &Path, operations: Value, dry_run: bool) -> Reply<ChangeReport> {
         &ChangeRequest {
             set: set.to_owned(),
             change_set: json!({ "operations": operations }),
+            newest_seen: None,
             dry_run,
         },
         &Settings::default(),
