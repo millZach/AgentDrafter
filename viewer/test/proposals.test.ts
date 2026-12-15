@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { readEvents } from '../src/api.ts';
-import { drawnFor, keepButton, previewSummary, previewTitle, previewVerdicts, promptFor, type PreviewReport } from '../src/frame.ts';
+import { drawnFor, keepButton, onPreviewDrawing, previewSummary, previewTitle, previewVerdicts, promptFor, refusalAfterPreview, refusalFor, type PreviewReport } from '../src/frame.ts';
 import { entryByline, entryState, entryTitle, proposalEnded, sheetsTouched, whoWords, type Entry, type JournalReport } from '../src/journal.ts';
 import {
   ago,
@@ -389,6 +389,30 @@ test('a proposal opened says what it would do only from its own drawing, once it
   assert.equal(drawnFor(4, { pvKey: 4, text: 'drawing of B' }, 'drawing of A'), false, 'B asked for, A still loaded');
   assert.equal(drawnFor(4, { pvKey: 4, text: 'drawing of B' }, 'drawing of B'), true);
   assert.equal(drawnFor(4, null, null), false);
+});
+
+test('#213: a refusal belongs to one open preview and one generation of the set', () => {
+  const refused = { key: 4, generation: '0:*:2', message: 'no such object' };
+  assert.equal(refusalFor(4, refused, '0:*:2'), refused.message);
+  assert.equal(refusalFor(5, refused, '0:*:2'), null, 'another proposal');
+  assert.equal(refusalFor(4, refused, '0:*:3'), null, 'undo has landed, even before the new drawing comes');
+  assert.equal(refusalFor(4, refused, '1:*:2'), null, 'the journal was replaced');
+  assert.equal(refusalFor(4, null, '0:*:2'), null);
+  assert.ok(onPreviewDrawing(true, { preview: false }, {}), 'the open band still pauses tools on the live sheet');
+});
+
+test('#213: a current preview clears its refusal and late replies cannot put it back or clear a newer one', () => {
+  const old = { key: 4, generation: '0:*:2', message: 'no such object' };
+  const now = '0:*:3';
+  const drawn = { key: 4, generation: now };
+  const current = { ...drawn, message: 'another refusal' };
+  assert.deepEqual(refusalAfterPreview(null, current, now), current);
+  assert.equal(refusalAfterPreview(old, drawn, now), null, 'the preview succeeded after undo');
+  assert.equal(refusalAfterPreview(current, drawn, now), null, 'a retry succeeded in the same generation');
+  assert.equal(refusalAfterPreview(null, old, now), null, 'a late refusal after success');
+  assert.equal(refusalAfterPreview(current, old, now), current, 'a late refusal after a newer refusal');
+  assert.equal(refusalAfterPreview(current, { key: 4, generation: old.generation }, now), current, 'a late success');
+  assert.equal(refusalAfterPreview(current, { ...drawn, key: 5 }, now), current, 'a different preview succeeded');
 });
 
 test('a keep the set refused is labelled an attempt, and says it waits only while it does', () => {
