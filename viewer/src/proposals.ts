@@ -114,7 +114,7 @@ export function cardLines(p: Proposal, report: PreviewReport | null, journal: Jo
     lines.push({ tone: 'stale', icon: '↻', text: `Set changed since: ${sinceWords(p.changed_since, journal)} landed after it.` });
   }
   if (!report) return lines;
-  const n = report.change.sheets.length;
+  const n = report.sheet_only ? report.reached?.length || p.sheets.length : report.change.sheets.length;
   const refused = report.change.sheets.filter((s) => !s.ok && s.error?.code !== 'shared_edit_failed');
   if (report.change.failed > 0) {
     const first = refused[0] ?? report.change.sheets.find((s) => !s.ok);
@@ -124,7 +124,15 @@ export function cardLines(p: Proposal, report: PreviewReport | null, journal: Jo
   }
   const v = previewVerdicts(report);
   const fails = report.change.sheets.filter((s) => v.get(s.sheet.toUpperCase())?.state === 'check').map((s) => s.sheet);
-  if (fails.length) {
+  if (report.sheet_only && n > 1) {
+    const hereSheet = report.change.sheets[0]?.sheet ?? '';
+    const open = `Open to check all ${n}.`;
+    if (fails.length) {
+      lines.push({ tone: 'warn', icon: '!', text: `${hereSheet} would take it, but fail a check. ${open}` });
+    } else {
+      lines.push({ tone: 'ok', icon: '✓', text: `${hereSheet} would take it. ${open}` });
+    }
+  } else if (fails.length) {
     lines.push({ tone: 'warn', icon: '!', text: n > 1 ? `All ${n} would take it, but ${listed(fails)} would fail a check.` : 'It would land, but fail a check.' });
   } else {
     lines.push({ tone: 'ok', icon: '✓', text: n > 1 ? `All ${n} would take it.` : 'It would land.' });

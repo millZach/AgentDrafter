@@ -634,6 +634,8 @@ fn check_change_base(entries: &[Entry], seen: u64) -> Result<(), Error> {
 /// them, and each object it would add, change or delete on each sheet it
 /// would land on, as its journal entry would name them.
 pub(crate) struct Previewed {
+    pub sheet_only: bool,
+    pub reached: Vec<String>,
     pub report: ChangeReport,
     pub files: Arc<FilesAsOf>,
     pub objects: Vec<ObjectChanged>,
@@ -650,6 +652,7 @@ pub(crate) fn preview(
     change_set: &Value,
     settings: &Settings,
     whole: bool,
+    only_sheet: Option<&str>,
 ) -> Result<Previewed, Error> {
     refuse_unfinished(set, Unfinished::Preview)?;
     // A guide's step it names is one the set holds, as `change` and `keep`
@@ -661,7 +664,10 @@ pub(crate) fn preview(
         newest_seen: None,
         dry_run: true,
     };
-    let mut kept = apply::Kept::default();
+    let mut kept = apply::Kept {
+        only_sheet,
+        ..Default::default()
+    };
     let report = apply::apply(
         &request,
         settings,
@@ -673,6 +679,8 @@ pub(crate) fn preview(
         None,
     )?;
     Ok(Previewed {
+        sheet_only: only_sheet.is_some(),
+        reached: kept.reached,
         report,
         files: Arc::new(FilesAsOf::with_records(set, &kept.records)),
         objects: kept.objects,

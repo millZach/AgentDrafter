@@ -170,7 +170,6 @@ import {
   staleWords,
   standing,
   tabCounts,
-  type CardLine,
   type Proposal,
   type ProposalsReport,
   type Standing,
@@ -966,6 +965,8 @@ function DrawingWorkspace({
   const [ghostReplies, setGhostReplies] = useState<ReadonlyMap<string, GhostReply>>(new Map());
   const ghostAsked = useRef(new Set<string>());
   const ghostGeneration = useRef('');
+  // Only a refused Keep bumps a revision. Until the set changes, those
+  // cards need all sheets' verdicts to show which sheet refused (#206).
   const ghostRevisions = useRef(new Map<number, number>());
   // On a phone, the proposal whose chip is opened into its card.
   const [chipOpen, setChipOpen] = useState<number | null>(null);
@@ -1340,6 +1341,7 @@ function DrawingWorkspace({
    */
   const drawAgain = useCallback((touched: string[]) => {
     if (!touched.length) return;
+    ghostRevisions.current.clear();
     // Every drawing kept of a touched sheet goes, each of its layouts
     // among them, and so does the one kept for a sheet not yet named.
     for (const key of staleDrawings(replies.current.keys(), touched)) replies.current.delete(key);
@@ -1535,6 +1537,7 @@ function DrawingWorkspace({
         if (before === null || replaced) {
           if (replaced) {
             replies.current.clear();
+            ghostRevisions.current.clear();
             epochNow.current += 1;
             setEpoch(epochNow.current);
           }
@@ -1583,6 +1586,7 @@ function DrawingWorkspace({
         setProposals(list);
         const known = proposalsSeen.current;
         proposalsSeen.current = new Set(list.map((p) => p.proposal));
+        for (const n of ghostRevisions.current.keys()) if (!proposalsSeen.current.has(n)) ghostRevisions.current.delete(n);
         // The first snapshot says nothing; a proposal made since does.
         const made = known ? list.filter((p) => !known.has(p.proposal)).at(-1) : undefined;
         if (!made) return;
@@ -2663,6 +2667,7 @@ function DrawingWorkspace({
   // Kept or discarded: its card goes on the command's reply, not waiting
   // for the stream. Refused: it is drawn again (`redrawProposals`).
   function endedHere(n: number) {
+    ghostRevisions.current.delete(n);
     setProposals((ps) => ps.filter((x) => x.proposal !== n));
   }
   function discardProposal(p: Proposal) {
@@ -2760,7 +2765,8 @@ function DrawingWorkspace({
       const key = ghostKey(p);
       if (ghostAsked.current.has(key)) continue;
       ghostAsked.current.add(key);
-      const input: Record<string, unknown> = { source, sheet: summary.sheet, change_set: p.change_set, all_or_none: true };
+      const mode = ghostRevisions.current.has(p.proposal) ? { all_or_none: true } : { sheet_only: true };
+      const input: Record<string, unknown> = { source, sheet: summary.sheet, change_set: p.change_set, ...mode };
       if (summary.layout) input.layout = summary.layout;
       // A reply asked for before the set changed, or before the proposal
       // was asked for again, is not kept.
@@ -2784,7 +2790,7 @@ function DrawingWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ghostsOn, wantedGhosts, source, token, ghostNonce]);
   const ghostSpecs: GhostSpec[] = [];
-  const cardViews: { p: Proposal; title: string; standing: Standing | null; lines: CardLine[] }[] = here.map((p) => {
+  const cardViews = here.map((p) => {
     const got = ghostReplies.get(ghostKey(p));
     const report = got?.report ?? null;
     const st: Standing | null = got ? (report ? standing(report) : 'bad') : null;
@@ -2792,7 +2798,7 @@ function DrawingWorkspace({
     const lines = cardLines(p, report, journal);
     // One the core refuses whole cannot be drawn: its card says why, in its words.
     if (got && !report) lines.push({ tone: 'bad', icon: '✕', text: `Refused now: ${(got.error ?? '').replace(/`/g, '')}. Keep can’t land it.` });
-    return { p, title: proposalTitle(p), standing: st, lines };
+    return { p, title: proposalTitle(p), standing: st, lines, sheetOnly: !!report?.sheet_only };
   });
   const proposalCards =
     cardViews.length > 0
@@ -2803,6 +2809,7 @@ function DrawingWorkspace({
             title={c.title}
             lines={c.lines}
             standing={c.standing}
+            sheetOnly={c.sheetOnly}
             now={now}
             compact={!wide}
             open={chipOpen === c.p.proposal}

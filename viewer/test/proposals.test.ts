@@ -108,6 +108,24 @@ test('a card says whether the set changed since, and what keeping it would do no
   assert.deepEqual(cardLines(proposal(), null, j), []);
 });
 
+test('a waiting card gives the verdict here and offers to check the rest only for a multi-sheet proposal', () => {
+  const sheet = 'DP-LD-101';
+  const ok = report([{ sheet, ok: true }]);
+  const warn = report([{ sheet, ok: true }], [{ sheet, rule: 'text_on_line', message: 'a line runs through service' }]);
+  const bad = report([{ sheet, ok: false, message: 'layer `enclosure` is locked' }]);
+  for (const [verdict, tone, icon, single, multi] of [
+    [ok, 'ok', '✓', 'It would land.', 'DP-LD-101 would take it. Open to check all 3.'],
+    [warn, 'warn', '!', 'It would land, but fail a check.', 'DP-LD-101 would take it, but fail a check. Open to check all 3.'],
+    [bad, 'bad', '✕', 'Refused now: layer enclosure is locked. Keep can’t land it.', 'Refused now on DP-LD-101: layer enclosure is locked. Keep can’t land it.'],
+  ] as const) {
+    for (const reached of [[sheet], SHEETS, undefined]) {
+      const here = { ...verdict, sheet_only: true, reached };
+      assert.equal(standing(here), tone);
+      assert.deepEqual(cardLines(proposal(), here, null), [{ tone, icon, text: reached?.length === 1 ? single : multi }]);
+    }
+  }
+});
+
 test('the band of a proposal opened says who made it, when, and what landed since', () => {
   const now = Date.parse('2026-11-19T20:34:00Z');
   assert.equal(ago('2026-11-19T20:00:00Z', now), '34 min ago');

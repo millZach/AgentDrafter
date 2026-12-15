@@ -202,6 +202,126 @@ fn a_template_move_is_drawn_on_each_sheet_it_reaches_with_its_checks_and_writes_
 }
 
 #[test]
+fn sheet_only_draws_the_same_marks_and_checks_just_the_sheet_drawn() {
+    let set = demo_plant("sheet-only");
+    let before = snapshot::snapshot(&set);
+    let edit = json!({"operations": [
+        {"op": "move", "target": {"id": "DP-LD-101/service"}, "by": [2.2, 0, 0]},
+        {"op": "add_circle", "sheet": "DP-LD-301", "center": [2, 8, 0], "radius": 0.2, "id": "ring"}
+    ]});
+    let mut req = request(&set, "dp-ld-301", Some(edit));
+    req.all_or_none = true;
+    let full = draw(&req);
+    let all = preview(&full);
+    let json = serde_json::to_value(all).unwrap();
+    assert!(json.get("sheet_only").is_none() && json.get("reached").is_none());
+    req.all_or_none = false;
+    req.sheet_only = true;
+    let one = draw(&req);
+    let here = preview(&one);
+    assert!(here.sheet_only);
+    assert_eq!(
+        here.reached,
+        [
+            "DP-LD-101",
+            "DP-LD-102",
+            "DP-LD-104",
+            "DP-LD-201",
+            "DP-LD-202",
+            "DP-LD-301",
+            "DP-LD-302"
+        ]
+    );
+    assert_eq!(one.display_list, full.display_list);
+    assert!(
+        !here.added.is_empty()
+            && !here.changed.is_empty()
+            && !here.was.is_empty()
+            && !here.clouds.is_empty()
+    );
+    assert_eq!(here.added, all.added);
+    assert_eq!(here.changed, all.changed);
+    assert_eq!(here.was, all.was);
+    assert_eq!(here.clouds, all.clouds);
+    assert_eq!(here.change.sheets, all.change.sheets[5..6]);
+    assert!(here
+        .change
+        .message
+        .contains("`DP-LD-301` would take its part"));
+    assert_eq!((here.change.landed, here.change.failed), (1, 0));
+    let checks = here.checks.as_ref().unwrap().result.as_ref().unwrap();
+    assert_eq!(checks.sheets, ["DP-LD-301"]);
+    let full_checks = all.checks.as_ref().unwrap().result.as_ref().unwrap();
+    assert_eq!(
+        checks.findings,
+        full_checks
+            .findings
+            .iter()
+            .filter(|f| f.sheet == one.sheet)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+
+    req.sheet = None;
+    let first = draw(&req);
+    assert_eq!(first.sheet, "DP-LD-101");
+    assert_eq!(preview(&first).change.sheets, all.change.sheets[..1]);
+    let checks = preview(&first)
+        .checks
+        .as_ref()
+        .unwrap()
+        .result
+        .as_ref()
+        .unwrap();
+    assert_eq!(checks.sheets, ["DP-LD-101"]);
+    assert!(checks.findings.is_empty());
+
+    req.sheet = Some("DP-LD-103".into());
+    let other = draw(&req);
+    let untouched = preview(&other);
+    assert_eq!(untouched.reached, here.reached);
+    assert!(untouched
+        .change
+        .message
+        .contains("does not reach `DP-LD-103`"));
+    assert!(untouched.change.sheets.is_empty() && untouched.checks.is_none());
+    assert!(untouched.objects.is_empty() && untouched.was.is_empty());
+    assert_eq!(snapshot::snapshot(&set), before);
+}
+
+#[test]
+fn sheet_only_still_resolves_targets_off_the_sheet_and_refuses_invalid_requests() {
+    let set = two_sheets("sheet-only-errors");
+    let settings = Settings::default();
+    let mut req = request(&set, "S-1", None);
+    req.sheet_only = true;
+    for whole in [false, true] {
+        req.all_or_none = whole;
+        req.change_set = whole.then(|| json!({"operations": []}));
+        let e = display_list_with(&req, &settings).unwrap_err();
+        assert_eq!(
+            (e.code, e.field.as_deref()),
+            (ErrorCode::Usage, Some("sheet_only"))
+        );
+    }
+    req.all_or_none = false;
+    for op in [
+        json!({"op": "no_such_operation"}),
+        json!({"op": "move", "target": {"name": "missing"}, "by": [1, 0, 0]}),
+        json!({"op": "move", "target": {"id": "S-2/missing"}, "by": [1, 0, 0]}),
+    ] {
+        req.change_set = Some(json!({"operations": [op]}));
+        req.sheet_only = false;
+        let expected = match display_list_with(&req, &settings) {
+            Err(e) => e,
+            Ok(full) => preview(&full).change.sheets[0].error.clone().unwrap(),
+        };
+        req.sheet_only = true;
+        assert_eq!(display_list_with(&req, &settings).unwrap_err(), expected);
+    }
+}
+
+#[test]
 fn an_added_object_is_marked_and_a_deleted_one_is_given_as_it_draws_now() {
     let set = two_sheets("add-delete");
     let before = snapshot::snapshot(&set);
@@ -291,11 +411,25 @@ fn a_sheet_whose_dwg_cannot_be_written_is_refused_and_takes_it_once_it_can() {
     let move_hole =
         json!({"operations": [{"op": "move", "target": {"id": "S-1/hole"}, "by": [1, 0, 0]}]});
     if !opens {
-        let report = draw(&request(&set, "S-1", Some(move_hole.clone())));
+        let mut req = request(&set, "S-1", Some(move_hole.clone()));
+        req.all_or_none = true;
+        let report = draw(&req);
         let p = preview(&report);
         assert_eq!(p.change.landed, 0);
         let s2 = p.change.sheets.iter().find(|s| s.sheet == "S-2").unwrap();
         assert_eq!(s2.error.as_ref().unwrap().code, ErrorCode::WriteFailed);
+        req.all_or_none = false;
+        req.sheet_only = true;
+        let first = draw(&req);
+        assert_eq!(preview(&first).reached, ["S-1", "S-2"]);
+        assert_eq!(
+            (preview(&first).change.landed, preview(&first).change.failed),
+            (1, 0)
+        );
+        req.sheet = Some("S-2".into());
+        let second = draw(&req);
+        assert_eq!(preview(&second).change.sheets, std::slice::from_ref(s2));
+        assert!(preview(&second).checks.is_none());
     }
     // Once it can be written, the same change set would land.
     #[allow(clippy::permissions_set_readonly_false)]
