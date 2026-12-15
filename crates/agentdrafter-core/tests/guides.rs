@@ -754,6 +754,57 @@ fn ending_a_guide_drops_it_from_guides_and_refuses_later_change_sets() {
 }
 
 #[test]
+fn a_guide_is_not_given_or_ended_under_the_drafter_s_name_but_through_the_viewer() {
+    let set = demo_set("reserved-by");
+    assert_eq!(give(&set, a_guide()).unwrap(), 1);
+    for (via, by) in [
+        (Interface::Mcp, "Drafter"),
+        (Interface::Cli, " you "),
+        (Interface::Http, "DRAFTER"),
+        (Interface::Python, "You"),
+    ] {
+        let given = guide_with(
+            &GuideRequest {
+                set: set.clone(),
+                guide: a_guide(),
+                by: Some(by.to_owned()),
+            },
+            &Settings::default(),
+            via,
+        )
+        .unwrap_err();
+        assert_eq!(given.code, ErrorCode::Usage, "{via:?} {by:?}");
+        assert_eq!(given.field.as_deref(), Some("by"), "{via:?} {by:?}");
+        let ended = end_guide(
+            &EndGuideRequest {
+                set: set.clone(),
+                guide: 1,
+                by: Some(by.to_owned()),
+            },
+            via,
+        )
+        .unwrap_err();
+        assert_eq!(ended.code, ErrorCode::Usage, "{via:?} {by:?}");
+        assert_eq!(ended.field.as_deref(), Some("by"), "{via:?} {by:?}");
+    }
+    // Neither was recorded: guide 1 alone, still waiting.
+    let active: Vec<u64> = listed(&set).guides.iter().map(|g| g.guide).collect();
+    assert_eq!(active, [1]);
+
+    // Through the viewer, the drafter's own name ends it.
+    let ended = end_guide(
+        &EndGuideRequest {
+            set: set.clone(),
+            guide: 1,
+            by: Some("drafter".to_owned()),
+        },
+        Interface::Viewer,
+    )
+    .unwrap();
+    assert_eq!(ended.ended_by, "drafter");
+}
+
+#[test]
 fn a_guide_step_checks_sibling_sheets_output_preparation_as_a_dry_run_does() {
     let set = demo_set("sibling-dwg");
     // DEMO-001's DWG cannot be written, as if open in AutoCAD during a

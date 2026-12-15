@@ -83,11 +83,11 @@ fn samples() -> Vec<(&'static str, Value)> {
         ("proposals", json!({"set": "missing"})),
         (
             "keep",
-            json!({"set": "missing", "proposal": 1, "by": "drafter", "fonts": ["f"], "no_system_fonts": true}),
+            json!({"set": "missing", "proposal": 1, "by": "reviewer", "fonts": ["f"], "no_system_fonts": true}),
         ),
         (
             "discard",
-            json!({"set": "missing", "proposal": 2, "by": "drafter"}),
+            json!({"set": "missing", "proposal": 2, "by": "reviewer"}),
         ),
         (
             "guide",
@@ -106,7 +106,7 @@ fn samples() -> Vec<(&'static str, Value)> {
         ),
         (
             "end-guide",
-            json!({"set": "missing", "guide": 1, "by": "drafter"}),
+            json!({"set": "missing", "guide": 1, "by": "reviewer"}),
         ),
         (
             "look-at",
@@ -575,7 +575,7 @@ fn a_proposal_s_schema_and_its_command_refuse_the_same_who_and_number() {
         ),
         (
             "keep",
-            json!({"set": "missing", "proposal": 2, "by": " drafter "}),
+            json!({"set": "missing", "proposal": 2, "by": " reviewer "}),
             true,
         ),
     ];
@@ -611,6 +611,21 @@ fn a_proposal_s_schema_and_its_command_refuse_the_same_who_and_number() {
             !takes,
             "`{name}` with {input}: {reply}"
         );
+    }
+
+    // The one difference, by design (#207): the drafter's names, which the
+    // schema takes because the viewer's page sends them, are refused
+    // through any other interface.
+    let keep = find_command("keep").unwrap();
+    let validator = jsonschema::validator_for(&keep.input_schema()).unwrap();
+    for by in [" drafter ", "You"] {
+        let input = json!({"set": "missing", "proposal": 2, "by": by});
+        assert!(validator.is_valid(&input), "the schema takes {input}");
+        let reply = run("keep", input.clone());
+        assert_eq!(reply["error"]["code"], "usage", "{reply}");
+        assert_eq!(reply["error"]["field"], "by", "{reply}");
+        let reply = plain(&keep.run(input, &Settings::default(), Interface::Viewer));
+        assert_ne!(reply["error"]["code"], "usage", "{reply}");
     }
 }
 

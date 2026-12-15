@@ -44,7 +44,7 @@ use crate::change::{
 };
 use crate::change::{
     discard, keep_with, proposals, propose_with, DiscardRequest, KeepRequest, ProposalsRequest,
-    ProposeRequest, BY_LONGEST, BY_PATTERN, DRAFTER, PROPOSALS_FOLDER,
+    ProposeRequest, BY_LONGEST, BY_PATTERN, PROPOSALS_FOLDER,
 };
 use crate::change::{
     end_guide, guide_with, guides_with, EndGuideRequest, GuideRequest, GuidesRequest,
@@ -1575,7 +1575,7 @@ fn keep_input() -> Value {
         json!({
             "set": text("The drawing set's folder."),
             "proposal": proposal_number("keep"),
-            "by": by("keeps it", DRAFTER),
+            "by": by("keeps it", "reviewer"),
             "fonts": fonts(),
             "no_system_fonts": no_system_fonts(),
         }),
@@ -1607,7 +1607,7 @@ fn discard_input() -> Value {
         json!({
             "set": text("The drawing set's folder."),
             "proposal": proposal_number("discard"),
-            "by": by("discards it", DRAFTER),
+            "by": by("discards it", "reviewer"),
         }),
         &["set", "proposal"],
     )
@@ -1799,7 +1799,7 @@ fn end_guide_input() -> Value {
                 "type": "integer",
                 "minimum": 1,
             },
-            "by": by("ends it", DRAFTER),
+            "by": by("ends it", "reviewer"),
         }),
         &["set", "guide"],
     )
@@ -1873,7 +1873,9 @@ fn by(does: &str, example: &str) -> Value {
     json!({
         "description": format!(
             "Who {does}, in the caller's words, such as `{example}`, which the journal and the \
-             viewer show; by default the interface it came through, such as `agent (MCP)`."
+             viewer show; by default the interface it came through, such as `agent (MCP)`. \
+             `drafter` and `you`, in any case, are reserved for the viewer, which shows the \
+             drafter by them, and refused through any other interface."
         ),
         "type": "string",
         "minLength": 1,

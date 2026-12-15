@@ -23,7 +23,9 @@
 //!
 //! Who proposed, kept or discarded is the caller's own words (`by`), or,
 //! when it gives none, the interface it came through, such as `agent
-//! (MCP)`. It is recorded and shown, and nothing else differs by it.
+//! (MCP)`. It is recorded and shown, and nothing else differs by it. The
+//! names the viewer shows as the drafter, [`DRAFTER`] and `you`, are the
+//! viewer's alone: another interface that sends either is refused (#207).
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -59,6 +61,11 @@ pub const DRAFTER: &str = "drafter";
 /// AgentDrafter starts it on records a proposal with no `by` under it, and
 /// the journal reads `proposed by Assistant`.
 pub const ASSISTANT: &str = "Assistant";
+
+/// The names the viewer shows as the drafter, which `by` may hold only
+/// through the viewer, in any case, so no agent is shown as the drafter
+/// (#207): [`DRAFTER`], and `you`, which the viewer reads [`DRAFTER`] as.
+const RESERVED_BY: [&str; 2] = [DRAFTER, "you"];
 
 /// The most characters `by` may hold.
 const MOST_BY: usize = 80;
@@ -240,7 +247,8 @@ pub(crate) const BY_LONGEST: usize = MOST_BY;
 /// Who a request is recorded as made by: its own `by`, trimmed, or the
 /// interface it came through. `by` is refused as the input's schema
 /// refuses it: more than [`MOST_BY`] characters, a control character, or
-/// nothing but spaces.
+/// nothing but spaces; and, through any interface but the viewer, one of
+/// [`RESERVED_BY`], in any case.
 pub(super) fn who(by: Option<&str>, via: Interface) -> Result<String, Error> {
     let Some(by) = by else {
         return Ok(match via {
@@ -258,7 +266,15 @@ pub(super) fn who(by: Option<&str>, via: Interface) -> Result<String, Error> {
         ))
         .at_field("by"));
     }
-    Ok(by.trim().to_owned())
+    let by = by.trim();
+    if via != Interface::Viewer && RESERVED_BY.iter().any(|name| by.eq_ignore_ascii_case(name)) {
+        return Err(Error::usage(format!(
+            "`by` cannot be `{by}`: `drafter` and `you` are reserved for the viewer, which shows \
+             the drafter by them; name who it is, such as `Assistant`"
+        ))
+        .at_field("by"));
+    }
+    Ok(by.to_owned())
 }
 
 /// JSON Schema counts integral floats such as `1.0` as integers too.
@@ -955,6 +971,73 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].kind, EntryKind::Discard);
         assert_eq!(entries[0].proposal, Some(1));
+    }
+
+    const EVERY_INTERFACE: [Interface; 5] = [
+        Interface::Cli,
+        Interface::Http,
+        Interface::Mcp,
+        Interface::Python,
+        Interface::Viewer,
+    ];
+
+    #[test]
+    fn who_reserves_the_drafter_s_names_for_the_viewer() {
+        for via in EVERY_INTERFACE {
+            for by in [
+                "drafter",
+                "DRAFTER",
+                "Drafter",
+                " Drafter ",
+                "you",
+                "YOU",
+                "You",
+                "\u{a0}you ",
+            ] {
+                let got = who(Some(by), via);
+                if via == Interface::Viewer {
+                    assert_eq!(got.unwrap(), by.trim(), "{via:?} {by:?}");
+                } else {
+                    let error = got.unwrap_err();
+                    assert_eq!(error.code, ErrorCode::Usage, "{via:?} {by:?}");
+                    assert_eq!(error.field.as_deref(), Some("by"), "{via:?} {by:?}");
+                    assert!(
+                        error.message.contains("reserved for the viewer"),
+                        "{via:?} {by:?}: {}",
+                        error.message
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn who_takes_any_other_name_and_names_the_interface_without_one() {
+        for via in EVERY_INTERFACE {
+            for (by, recorded) in [
+                ("Assistant", "Assistant"),
+                (" reviewer ", "reviewer"),
+                ("drafters", "drafters"),
+                ("you two", "you two"),
+                ("the drafter", "the drafter"),
+            ] {
+                assert_eq!(who(Some(by), via).unwrap(), recorded, "{via:?} {by:?}");
+            }
+        }
+        let unnamed: Vec<String> = EVERY_INTERFACE
+            .into_iter()
+            .map(|via| who(None, via).unwrap())
+            .collect();
+        assert_eq!(
+            unnamed,
+            [
+                "agent (command line)",
+                "agent (HTTP API)",
+                "agent (MCP)",
+                "agent (Python)",
+                DRAFTER,
+            ]
+        );
     }
 
     #[test]
