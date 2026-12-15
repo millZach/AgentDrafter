@@ -24,7 +24,7 @@ use std::collections::{BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::draw::{DisplayList, Item, Shape};
-use crate::geometry::snap::{intersections, own_points};
+use crate::geometry::snap::{intersections_drawn, own_points};
 use crate::geometry::{Part, Reader, SnapKind};
 use crate::model::{Object, Point3, Sheet};
 use crate::text::placement::SheetFonts;
@@ -130,44 +130,18 @@ fn drawn_crossings(
     others: &[Part],
     shown: &dyn Fn(usize, Option<&str>) -> bool,
 ) -> Vec<DisplaySnap> {
-    let all = intersections(parts, others, false);
-    if all.is_empty() {
-        return Vec::new();
-    }
-    let drawn = |object: usize, of: &[Part]| -> Vec<Part> {
-        of.iter()
-            .filter(|part| shown(object, Some(&part.path)))
-            .cloned()
-            .collect()
-    };
-    let (seen, seen_others) = (drawn(i, parts), drawn(j, others));
-    let every = seen.len() == parts.len() && seen_others.len() == others.len();
-    let there = if every {
-        Vec::new()
-    } else {
-        intersections(&seen, &seen_others, false)
-    };
-    all.into_iter()
-        .filter(|point| {
-            every
-                || there.iter().any(|q| {
-                    let size = [point.at.x, point.at.y, point.at.z]
-                        .iter()
-                        .fold(1.0_f64, |most, v| most.max(v.abs()));
-                    (q.at.x - point.at.x)
-                        .hypot(q.at.y - point.at.y)
-                        .hypot(q.at.z - point.at.z)
-                        <= 1e-7 * size
-                })
-        })
-        .map(|point| DisplaySnap {
-            object: i,
-            snap: SnapKind::Intersection,
-            which: point.which,
-            with: Some(j),
-            at: point.at,
-        })
-        .collect()
+    intersections_drawn(parts, others, false, |p, o| {
+        shown(i, Some(&p.path)) && shown(j, Some(&o.path))
+    })
+    .into_iter()
+    .map(|point| DisplaySnap {
+        object: i,
+        snap: SnapKind::Intersection,
+        which: point.which,
+        with: Some(j),
+        at: point.at,
+    })
+    .collect()
 }
 
 /// The places among `list`'s items of the fills on the page itself that a
