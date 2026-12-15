@@ -395,11 +395,15 @@ fn next_command(
     before: &BTreeMap<PathBuf, Option<Vec<u8>>>,
 ) -> (&'static str, Value) {
     let built = before.contains_key(&set.join("dwg"));
-    let commands: [(&str, Value); 7] = [
+    let commands: [(&str, Value); 8] = [
         ("journal", json!({"set": set})),
         ("query", json!({"source": set, "query": {"kind": "blocks"}})),
         ("check", json!({"source": set})),
         ("display-list", json!({"source": set})),
+        (
+            "change",
+            json!({"set": set, "change_set": add_circle("DEMO-003", "drum"), "dry_run": true}),
+        ),
         (
             "undo",
             json!({"set": set, "change_set": 1, "dry_run": true}),
@@ -627,8 +631,7 @@ fn every_command_that_reads_the_set_rolls_back_first_through_any_interface() {
     let commands: [(&str, Value); 10] = [
         (
             "change",
-            // A change refused for an unknown sheet still recovers first.
-            json!({"set": &set, "change_set": add_circle("DEMO-999", "drum")}),
+            json!({"set": &set, "change_set": add_circle("DEMO-003", "drum"), "dry_run": true}),
         ),
         ("undo", json!({"set": &set, "change_set": 1})),
         ("accept", json!({"set": &set, "dry_run": true})),
@@ -668,27 +671,6 @@ fn every_command_that_reads_the_set_rolls_back_first_through_any_interface() {
         assert_eq!(rolled.files.len(), 1, "`{name}`: the template was put back");
         assert!(outputs(snapshot(&set)) == before, "`{name}`");
     }
-}
-
-#[test]
-fn a_dry_run_of_change_leaves_an_interrupted_commit_for_the_next_writer() {
-    let set = demo_set("dry-run-pending", true);
-    assert!(stopped_at(14, || apply(&set, &template_move(), None)));
-    fs::remove_file(set.join(LOCK_FILE)).unwrap();
-    let before = snapshot(&set);
-    let pending = fs::read(set.join(JOURNAL_FILE)).unwrap();
-    let reply = command(
-        "change",
-        json!({"set": &set, "change_set": add_circle("DEMO-003", "drum"), "dry_run": true}),
-    );
-    assert_eq!(reply.error.unwrap().code, ErrorCode::RollbackFailed);
-    assert!(reply.rolled_back.is_none());
-    assert!(!set.join(LOCK_FILE).exists());
-    assert_eq!(fs::read(set.join(JOURNAL_FILE)).unwrap(), pending);
-    assert!(snapshot(&set) == before);
-    let landed = apply(&set, &add_circle("DEMO-003", "drum"), None);
-    assert!(landed.ok, "{:?}", landed.error);
-    assert_eq!(landed.rolled_back.unwrap().entry, Some(1));
 }
 
 #[test]

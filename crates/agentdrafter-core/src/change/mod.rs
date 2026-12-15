@@ -27,8 +27,8 @@
 //!
 //! A change set's entry in the journal is written ahead of its files and
 //! marked done once they are all in place; an entry a killed process left
-//! pending is rolled back before a change lands. A dry run refuses an
-//! unfinished journal without taking the lock (`recover.rs`).
+//! pending is rolled back by the next command that reads the set, a dry run
+//! among them (`recover.rs`).
 
 mod accept;
 mod apply;
@@ -487,14 +487,11 @@ pub fn change(request: &ChangeRequest) -> Reply<ChangeReport> {
 /// as a failed attempt.
 ///
 /// An entry a commit that never finished left pending is rolled back first,
-/// and the reply says so under `rolled_back`. A dry run refuses an
-/// unfinished journal without writing to it.
+/// and the reply says so under `rolled_back`.
 pub fn change_with(request: &ChangeRequest, settings: &Settings) -> Reply<ChangeReport> {
     let recovery = if !request.set.join(SET_SETTINGS_FILE).is_file() {
         // Even a leftover journal is no reason to lock a non-set folder.
         Ok(None)
-    } else if request.dry_run {
-        refuse_unfinished(&request.set, Unfinished::DryRun).map(|()| None)
     } else {
         recover(&request.set)
     };

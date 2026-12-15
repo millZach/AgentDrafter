@@ -134,8 +134,8 @@ impl Command {
     /// When the input names a drawing set, or a file in one, an entry of
     /// the set's journal that a commit that never finished left pending is
     /// rolled back first, and the reply says so; when it cannot be, the
-    /// command refuses and does nothing. A dry run of `change`, a
-    /// `display-list` preview, `propose` and `proposals` write nothing
+    /// command refuses and does nothing. A `display-list` with a
+    /// `change_set`, a preview, and `propose` and `proposals`, write nothing
     /// to the set: they roll nothing back, and are refused instead on a set
     /// whose journal holds such an entry.
     pub fn run(&self, input: Value, settings: &Settings, via: Interface) -> JsonReply {
@@ -161,9 +161,10 @@ impl Command {
                 self.name
             ))));
         }
-        // These commands refuse an unfinished commit without rolling it back.
+        // A preview, and `propose` and `proposals`, write nothing to the
+        // set, so they roll nothing back; each refuses a set whose journal
+        // holds an unfinished commit instead.
         let previews = (self.name == "display-list" && input.get("change_set").is_some())
-            || (self.name == "change" && input.get("dry_run") == Some(&Value::Bool(true)))
             || matches!(
                 self.name,
                 "propose" | "proposals" | "guide" | "guides" | "end-guide"
