@@ -98,6 +98,8 @@ pub(crate) struct Changed {
     /// to set them to, when the change set the contents of a text whose
     /// template takes them from the row.
     pub from_row: Option<(FromRow, String)>,
+    /// The key whose text is set in the row instead of the object.
+    pub from_row_key: Option<&'static str>,
 }
 
 /// How a template takes a value from the row.
@@ -2348,7 +2350,11 @@ impl RecordFile {
                 .collect();
             self.touch(list, index, operation, Touch::Keys(keys));
         }
-        Ok(Changed { edited, from_row })
+        Ok(Changed {
+            edited,
+            from_row_key: from_row.is_some().then_some(from_row_key),
+            from_row,
+        })
     }
 
     /// Moves the object of `list` at `index` by `by`, in the declared unit
