@@ -52,7 +52,9 @@ use crate::change::{
 };
 use crate::check::{check_with, CheckRequest};
 use crate::convert::{convert_reply, ConvertRequest, DwgVersion};
-use crate::display_list::{display_list_with, DisplayListRequest, NOT_AT_AN_ENTRY};
+use crate::display_list::{
+    check_sheet_only, display_list_with, DisplayListRequest, NOT_AT_AN_ENTRY,
+};
 use crate::error::{Error, ErrorCode};
 use crate::import::{import_blocks, ImportBlocksRequest};
 use crate::interface::Interface;
@@ -798,10 +800,15 @@ fn display_list_input() -> Value {
     }
     let mut schema = display_list_schema(change_set);
     schema["$defs"] = defs;
-    // A change set is drawn on the set as it is, never at an entry; and
-    // all_or_none says how it is applied, so it goes with one.
-    schema["not"] = json!({"required": ["entry", "change_set"]});
-    schema["dependentRequired"] = json!({"all_or_none": ["change_set"]});
+    // Both preview modes require a change set and only one can be true.
+    schema["not"] = json!({"anyOf": [
+        {"required": ["entry", "change_set"]},
+        {"required": ["sheet_only", "all_or_none"], "properties": {
+            "sheet_only": {"const": true}, "all_or_none": {"const": true}
+        }}
+    ]});
+    schema["dependentRequired"] =
+        json!({"all_or_none": ["change_set"], "sheet_only": ["change_set"]});
     schema
 }
 
@@ -834,6 +841,10 @@ fn display_list_schema(change_set: Value) -> Value {
                 "description": "With change_set: apply it as a proposal is kept, on every sheet it reaches or on none, so a sheet that would take its part while another refuses is shown held back. Without it, as change applies it.",
                 "type": "boolean",
             },
+            "sheet_only": {
+                "description": "With change_set, build and check only the sheet drawn. preview.reached lists every sheet reached in set order. Cannot be combined with all_or_none.",
+                "type": "boolean",
+            },
             "read_past_damage": {
                 "description": "On a damaged original DWG that `read` read past damage, draw the recoverable objects read-only instead of refusing with `dwg_read`. Without it, strict DWG reading applies.",
                 "type": "boolean",
@@ -854,6 +865,12 @@ fn run_display_list(
     // set is never drawn at an entry, as the schema says.
     if input.contains_key("entry") && input.contains_key("change_set") {
         return Err(Error::new(ErrorCode::BadValue, NOT_AT_AN_ENTRY).at_field("change_set"));
+    }
+    if let Some(sheet_only) = input.get("sheet_only") {
+        check_sheet_only(
+            input.contains_key("change_set"),
+            sheet_only == true && input.get("all_or_none").is_some_and(|v| v == true),
+        )?;
     }
     if input.contains_key("all_or_none") && !input.contains_key("change_set") {
         return Err(Error::usage(

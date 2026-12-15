@@ -175,6 +175,11 @@
       "input": {"source": "demo-set", "sheet": "demo-002", "change_set": {"operations": [{"op": "move", "target": {"id": "DEMO-001/border"}, "by": [0.1, 0, 0]}]}, "all_or_none": true}
     },
     {
+      "command": "display-list",
+      "args": ["display-list", "demo-set", "--sheet", "demo-002", "--change-set", "move.json", "--sheet-only"],
+      "input": {"source": "demo-set", "sheet": "demo-002", "change_set": {"operations": [{"op": "move", "target": {"id": "DEMO-001/border"}, "by": [0.1, 0, 0]}]}, "sheet_only": true}
+    },
+    {
       "command": "query",
       "after": "read",
       "args": ["query", "find", "demo-set/dwg/DEMO-003.dwg", "--id", "DEMO-003/border"],

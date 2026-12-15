@@ -113,6 +113,10 @@ pub struct DisplayListRequest {
     /// another refuses is shown held back (`shared_edit_failed`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_or_none: bool,
+    /// With `change_set`, build and check only the sheet drawn. The preview
+    /// still names every sheet the operations reach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sheet_only: bool,
     /// On a damaged original DWG that `read` read past damage, draw the
     /// recoverable objects read-only instead of refusing with `dwg_read`.
     /// Default false: strict DWG reading stands unless asked.
@@ -139,9 +143,26 @@ impl DisplayListRequest {
             values: false,
             change_set: None,
             all_or_none: false,
+            sheet_only: false,
             read_past_damage: false,
         }
     }
+}
+
+pub(crate) fn check_sheet_only(has_change_set: bool, all_or_none: bool) -> Result<(), Error> {
+    if !has_change_set {
+        return Err(Error::usage(
+            "`sheet_only` says how a change set is previewed: it goes with `change_set`",
+        )
+        .at_field("sheet_only"));
+    }
+    if all_or_none {
+        return Err(Error::usage(
+            "`sheet_only` previews only the sheet drawn and cannot be combined with `all_or_none`",
+        )
+        .at_field("sheet_only"));
+    }
+    Ok(())
 }
 
 /// Why a change set given with an entry is refused: it is drawn where it
@@ -156,6 +177,12 @@ pub(crate) const NOT_AT_AN_ENTRY: &str = concat!(
 /// and delete, and the checks the sheet would then fail.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Preview {
+    /// Only the sheet drawn was built and checked.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sheet_only: bool,
+    /// With `sheet_only`, every sheet the change set reaches, in set order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reached: Vec<String>,
     /// What the change set would do: its dry run's reply, as `change
     /// --dry-run` gives it, each sheet it reaches with whether it would
     /// take its part, or why not.
@@ -520,6 +547,11 @@ pub fn display_list_with(
         }
     }
     let source = request.source.as_path();
+    if request.sheet_only {
+        check_sheet_only(request.change_set.is_some(), request.all_or_none)?;
+    }
+    let mut sheet = request.sheet.as_deref();
+    let first;
     // A change set is applied in memory to the set as it is.
     let previewed = match &request.change_set {
         None => None,
@@ -535,7 +567,25 @@ pub fn display_list_with(
                      records, and a sheet description or a DWG is not a set",
                 ));
             }
-            Some(preview(source, change_set, settings, request.all_or_none)?)
+            // Pin the implicit first sheet before applying the change set,
+            // so validation and drawing always refer to the same sheet.
+            if request.sheet_only && sheet.is_none() {
+                first = SavedSet::read(source)?
+                    .rows
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| no_such_sheet(None, &[]))?
+                    .sheet;
+                sheet = Some(&first);
+            }
+            let only_sheet = sheet.filter(|_| request.sheet_only);
+            Some(preview(
+                source,
+                change_set,
+                settings,
+                request.all_or_none,
+                only_sheet,
+            )?)
         }
     };
     let files: Option<Arc<dyn ReadFiles + Send + Sync>> = match (request.entry, &previewed) {
@@ -543,13 +593,7 @@ pub fn display_list_with(
         (_, Some(p)) => Some(p.files.clone()),
         _ => None,
     };
-    let mut drawn = read(
-        source,
-        request.sheet.as_deref(),
-        request.entry,
-        files.clone(),
-        request,
-    )?;
+    let mut drawn = read(source, sheet, request.entry, files.clone(), request)?;
     if let Some(dir) = if source.is_dir() {
         Some(source)
     } else {
@@ -851,7 +895,7 @@ fn preview_of(
         .report
         .sheets
         .iter()
-        .filter(|s| s.ok)
+        .filter(|s| s.ok && (!p.sheet_only || s.sheet == name))
         .map(|s| s.sheet.clone())
         .collect();
     let checks = (!landed.is_empty()).then(|| {
@@ -886,6 +930,8 @@ fn preview_of(
         })
         .unwrap_or_default();
     Ok(Preview {
+        sheet_only: p.sheet_only,
+        reached: p.reached,
         change: p.report,
         checks,
         objects: p.objects,

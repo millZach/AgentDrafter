@@ -547,7 +547,10 @@ const listed = (items: string[]) => (items.length <= 1 ? items.join('') : `${ite
  * change set gives it under `preview`, less what the renderer alone draws.
  */
 export interface PreviewReport {
-  /** The dry run's reply: each sheet the change set reaches, and whether it would take its part. */
+  /** A waiting card checks only the sheet drawn, but names every sheet reached in set order. */
+  sheet_only?: boolean;
+  reached?: string[];
+  /** The dry run's reply for the sheets previewed. */
   change: {
     landed: number;
     failed: number;

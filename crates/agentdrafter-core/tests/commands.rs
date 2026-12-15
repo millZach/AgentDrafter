@@ -495,6 +495,28 @@ fn a_preview_through_the_registry_writes_nothing_and_rolls_nothing_back() {
 }
 
 #[test]
+fn sheet_only_requires_a_change_set_and_excludes_all_or_none() {
+    let schema = find_command("display-list").unwrap().input_schema();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let moved = json!({"operations": [{"op": "move", "target": {"id": "DEMO-001/border"}, "by": [0.1, 0, 0]}]});
+    for input in [
+        json!({"source": "demo-set", "sheet_only": true}),
+        json!({"source": "demo-set", "sheet_only": false}),
+        json!({"source": "demo-set", "change_set": moved, "sheet_only": true, "all_or_none": true}),
+    ] {
+        assert!(!validator.is_valid(&input), "{input}");
+        let reply = run("display-list", input);
+        assert_eq!(reply["error"]["code"], "usage", "{reply}");
+        assert_eq!(reply["error"]["field"], "sheet_only", "{reply}");
+    }
+    for only in [true, false] {
+        assert!(validator.is_valid(&json!({
+            "source": "demo-set", "change_set": moved, "sheet_only": only, "all_or_none": !only
+        })));
+    }
+}
+
+#[test]
 fn a_change_set_given_as_null_or_with_an_entry_is_refused_by_the_schema_and_the_command() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("commands-preview-null");
     let _ = std::fs::remove_dir_all(&dir);

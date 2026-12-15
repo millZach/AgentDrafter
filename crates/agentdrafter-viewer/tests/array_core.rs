@@ -429,6 +429,7 @@ fn near_full_polar_arrays_match_core_and_unturned_hatch_uses_boundary_box() {
             values: false,
             change_set: None,
             all_or_none: false,
+            sheet_only: false,
             read_past_damage: false,
         },
         &Settings::default(),

@@ -5217,13 +5217,20 @@ const checks = {
         // An agent proposes through the HTTP API while the page is open: a
         // toast names it, its card comes at the change, joined by a leader,
         // it is drawn dashed, and each sheet it reaches counts it.
+        const previews = [];
+        page.on('request', (request) => {
+          if (!request.url().endsWith('/commands/display-list')) return;
+          const input = request.postDataJSON();
+          if (input?.change_set) previews.push(input);
+        });
+        const here = 'DP-LD-101 would take it. Open to check all 7.';
         const p1 = await http(server.base, 'propose', { set: 'demo-plant', change_set: moveService, by: 'Assistant' });
         assert(p1.ok && p1.result.proposal === 1, `proposed: ${JSON.stringify(p1.error)}`);
         await page.waitForSelector('[data-pcard="1"]', { timeout: 30000 });
-        await says(page, 1, 'would fail a check');
+        await says(page, 1, here);
         let said = await cardText(page, 1);
         assert(said.includes('Assistant') && said.includes('Move service') && said.includes('7 sheets'), `the card: ${said}`);
-        assert(said.includes('All 7 would take it, but DP-LD-202, DP-LD-301 and DP-LD-302 would fail a check.'), `the card says how it stands: ${said}`);
+        assert(previews.length && previews.every((p) => p.sheet === 'DP-LD-101' && p.sheet_only === true && !p.all_or_none), 'only the open sheet was previewed');
         const toast = await page.textContent('.va-toast');
         assert(toast.includes('Assistant proposes: Move service') && toast.includes('Show'), `a toast names it: ${toast}`);
         await frames(page);
@@ -5243,13 +5250,25 @@ const checks = {
         );
         assert(journalOf(folder).length === 0, 'nothing goes in the journal');
 
+        // #206: opening the band checks all seven, including the three
+        // whose zone lines the moved text crosses.
+        await page.click('[data-pcard="1"] [data-pc="show"]');
+        await page.waitForSelector('[data-proposal="1"] [data-pv-summary]', { timeout: 30000 });
+        assert(previews.at(-1).all_or_none === true && !previews.at(-1).sheet_only, 'the band asked for a full preview');
+        said = await band(page);
+        assert(said.includes('All 7 would take it, but DP-LD-202, DP-LD-301 and DP-LD-302 would then fail a check.'), `all verdicts: ${said}`);
+        const marks = await tabMarks(page);
+        assert(SEVEN.every((s, i) => marks[s] === (i < 4 ? '✓' : '!')), `every verdict: ${JSON.stringify(marks)}`);
+        await page.click('[data-pv="close"]');
+        await says(page, 1, here);
+
         // A second from the command line, and a third through the HTTP API, each with no `by`: its interface.
         const p2 = proposeIn(folder, checked);
         assert(p2.ok && p2.result.by === 'agent (command line)', `the second: ${JSON.stringify(p2)}`);
         const p3 = await http(server.base, 'propose', { set: 'demo-plant', change_set: moveBox });
         assert(p3.ok && p3.result.by === 'agent (HTTP API)', `the third: ${JSON.stringify(p3)}`);
-        await says(page, 2, 'All 7 would take it.');
-        await says(page, 3, 'All 7 would take it.');
+        await says(page, 2, here);
+        await says(page, 3, here);
         assert((await counts(page))['DP-LD-101'] === '3', 'three wait on DP-LD-101');
         await frames(page);
         await page.screenshot({ path: join(out, 'proposals-laptop-cards.png') });
@@ -5329,7 +5348,8 @@ const checks = {
         assert(!viaHttp.ok, `refused through the HTTP API: ${JSON.stringify(viaHttp)}`);
         const attemptHttp = await grows(folder, 3, 'A keep refused through the HTTP API');
         assert(attemptHttp.kind === 'failed_attempt' && attemptHttp.proposal === 2 && !attemptHttp.landed_on, `the attempt: ${JSON.stringify(attemptHttp)}`);
-        await says(page, 2, 'Refused now');
+        await says(page, 2, 'Refused now on DP-LD-202:');
+        assert(previews.at(-1).all_or_none === true && !previews.at(-1).sheet_only, 'the refused card asked for all sheets');
         assert(await page.locator('[data-pcard="2"] [data-pc="keep"]').isDisabled(), 'Keep is off once a keep elsewhere is refused');
         // And its band, open on the set as it stands, through the command line.
         chmodSync(dwg202, 0o644);
@@ -5342,9 +5362,16 @@ const checks = {
         const attemptCli = await grows(folder, 4, 'A keep refused through the command line');
         assert(attemptCli.kind === 'failed_attempt' && attemptCli.proposal === 2 && attemptCli.kept_by === 'agent (command line)', `the attempt: ${JSON.stringify(attemptCli)}`);
         await pvKeep('Nothing can land', true);
-        chmodSync(dwg202, 0o644);
         await page.locator('[data-pv="close"]').dispatchEvent('click');
-        await page.waitForSelector('[data-pcard="2"]', { timeout: 30000 });
+        await says(page, 2, 'Refused now on DP-LD-202:');
+        assert(await page.locator('[data-pcard="2"] [data-pc="keep"]').isDisabled(), 'Keep is off after the command line refusal');
+        chmodSync(dwg202, 0o644);
+
+        // A later edit clears the full-card exception.
+        const unlocked = sendChange(folder, { operations: [{ op: 'change_layer', sheet: 'DP-LD-101', name: 'enclosure', set: { locked: false } }] });
+        assert(unlocked.ok, `unlocked: ${JSON.stringify(unlocked.error)}`);
+        await says(page, 2, here);
+        assert(previews.at(-1).sheet_only === true && !previews.at(-1).all_or_none, 'back to the open sheet after an edit');
 
         // Refused from this page. Its card, asked for again on the set as it now is, offers Keep.
         await page.waitForFunction(() => !document.querySelector('[data-pcard="2"] [data-pc="keep"]')?.disabled, null, { timeout: 30000 });
@@ -5352,10 +5379,10 @@ const checks = {
         // The title block's card can sit under the laptop's command bar
         // (#212): clicked on the button itself.
         await page.locator('[data-pcard="2"] [data-pc="keep"]').dispatchEvent('click');
-        const attempt = await grows(folder, 5, 'A refused keep');
+        const attempt = await grows(folder, 6, 'A refused keep');
         assert(attempt.kind === 'failed_attempt' && attempt.proposal === 2 && attempt.kept_by === 'drafter', `the attempt: ${JSON.stringify(attempt)}`);
         assert(!attempt.landed_on, `nothing landed: ${JSON.stringify(attempt.landed_on)}`);
-        await says(page, 2, 'Refused now');
+        await says(page, 2, 'Refused now on DP-LD-202:');
         assert(await page.locator('[data-pcard="2"] [data-pc="keep"]').isDisabled(), 'Keep is off once it is refused');
         await page.waitForSelector(`.va-journal [data-entry="${attempt.entry}"]`);
         said = await journalLine(page, attempt.entry);
@@ -5367,7 +5394,7 @@ const checks = {
         await page.waitForSelector('[data-proposal="2"] [data-pv-summary]', { timeout: 30000 });
         await page.waitForFunction(() => !document.querySelector('[data-pv="keep"]')?.disabled, null, { timeout: 30000 });
         await page.click('[data-pv="keep"]');
-        const second = await grows(folder, 6, 'Keep from the band');
+        const second = await grows(folder, 7, 'Keep from the band');
         assert(second.kind === 'change_set' && second.proposal === 2 && second.kept_by === 'drafter', `kept from the band: ${JSON.stringify(second)}`);
         await page.waitForSelector(`.va-journal [data-entry="${second.entry}"]`);
         await page.waitForFunction(() => document.querySelectorAll('[data-pcard]').length === 0, null, { timeout: 30000 });
@@ -5379,7 +5406,7 @@ const checks = {
 
         // Undone as any change set, as one, and the proposal does not come back.
         await page.click('[data-act="undo"]');
-        const undone = await grows(folder, 7, 'Undo last');
+        const undone = await grows(folder, 8, 'Undo last');
         assert(undone.kind === 'undo' && undone.state === 'done' && JSON.stringify(undone.undid) === JSON.stringify([second.entry]), `undone: ${JSON.stringify(undone)}`);
         await sleep(500);
         assert(waiting(folder).length === 0 && (await page.locator('[data-pcard]').count()) === 0, 'the proposal does not come back');
@@ -5513,7 +5540,7 @@ const checks = {
         await page.tap('[data-pchip][data-pcard="1"]');
         await page.waitForSelector('.pcard.compact[data-pcard="1"]');
         const said = await cardText(page, 1);
-        assert(said.includes('Move service') && said.includes('Fails a check') && said.includes('Keep') && said.includes('Discard'), `the card: ${said}`);
+        assert(said.includes('Move service') && said.includes('Would land here') && said.includes('Keep') && said.includes('Discard'), `the card: ${said}`);
         await frames(page);
         await page.screenshot({ path: join(out, 'proposals-phone-card.png') });
         shots.push('proposals-phone-card.png');

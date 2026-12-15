@@ -13,6 +13,8 @@ export interface ProposalCardProps {
   lines: CardLine[];
   /** How it stands now; null while its preview is on its way. */
   standing: Standing | null;
+  /** Only the open sheet has a verdict. */
+  sheetOnly: boolean;
   now: number;
   /** A phone's: a chip until it is tapped, then a short card. */
   compact: boolean;
@@ -29,7 +31,7 @@ export interface ProposalCardProps {
 
 const ICON: Record<Standing, string> = { ok: '✓', warn: '!', bad: '✕' };
 
-export function ProposalCard({ proposal: p, title, lines, standing, now, compact, open, onOpenChip, onShow, onKeep, onDiscard, busy }: ProposalCardProps) {
+export function ProposalCard({ proposal: p, title, lines, standing, sheetOnly, now, compact, open, onOpenChip, onShow, onKeep, onDiscard, busy }: ProposalCardProps) {
   const n = p.sheets.length;
   const who = whoWords(p.by);
   const tone = standing ?? 'ok';
@@ -77,7 +79,7 @@ export function ProposalCard({ proposal: p, title, lines, standing, now, compact
               {l.icon}
             </i>
           ))}
-          <span>{standing ? standingWords[standing] : 'Checking…'}</span>
+          <span>{sheetOnly && n > 1 && standing === 'ok' ? 'Would land here' : standing ? standingWords[standing] : 'Checking…'}</span>
         </div>
       ) : (
         <div className="pc-st">

@@ -372,6 +372,8 @@ enum FileRef {
 
 /// The change set's operations applied to the records in memory.
 struct Attempt<'a> {
+    /// A card cannot hide a missing target in another sheet's omitted verdict.
+    sheet_only: bool,
     files: &'a SetFiles,
     /// Each of the set's rows files, in the order of `files.rows_files`.
     rows: Vec<RecordFile>,
@@ -386,8 +388,9 @@ struct Attempt<'a> {
 }
 
 impl<'a> Attempt<'a> {
-    fn new(files: &'a SetFiles) -> Result<Self, Error> {
+    fn new(files: &'a SetFiles, sheet_only: bool) -> Result<Self, Error> {
         Ok(Self {
+            sheet_only,
             files,
             rows: files
                 .rows_files
@@ -569,9 +572,18 @@ fn objects_changed(
     done: &[Option<Done>],
     op_sheets: &[Vec<usize>],
     files: &SetFiles,
+    only_sheet: Option<&str>,
 ) -> Vec<ObjectChanged> {
     let mut objects: Vec<ObjectChanged> = Vec::new();
     let mut add = |id: String, how: HowChanged| {
+        if let Some(sheet) = only_sheet {
+            if !id
+                .split_once(ID_SEPARATOR)
+                .is_some_and(|(s, _)| s.eq_ignore_ascii_case(sheet))
+            {
+                return;
+            }
+        }
         match objects.iter_mut().find(|o| o.id == id) {
             // An object added, then changed, was added; one changed, then
             // deleted, was deleted.
@@ -705,7 +717,10 @@ fn objects_changed(
 /// or delete on each sheet it would land on, as its journal entry would
 /// name them.
 #[derive(Default)]
-pub(super) struct Kept {
+pub(super) struct Kept<'a> {
+    /// A waiting proposal's card needs one verdict and the full reach.
+    pub only_sheet: Option<&'a str>,
+    pub reached: Vec<String>,
     pub records: Vec<(PathBuf, String)>,
     pub objects: Vec<ObjectChanged>,
 }
@@ -719,7 +734,7 @@ pub(super) fn apply(
     request: &ChangeRequest,
     settings: &Settings,
     attempted: &mut Option<Landing>,
-    kept: Option<&mut Kept>,
+    mut kept: Option<&mut Kept<'_>>,
     keeping: Option<&Keeping>,
     whole: bool,
     mut guided: Option<&mut super::guides::Guided>,
@@ -732,6 +747,25 @@ pub(super) fn apply(
     precheck(&files, ops)?;
     let fixes = fixes(&files, &change_set.fixes, &mark)?;
 
+    // Only a preview can narrow validation. Resolve every operation below
+    // just as for a full dry run, including targets on other sheets.
+    let only = kept
+        .as_ref()
+        .filter(|_| request.dry_run)
+        .and_then(|p| p.only_sheet)
+        .map(|name| {
+            files.sheet(name).ok_or_else(|| {
+                Error::new(
+                    ErrorCode::UnknownName,
+                    format!(
+                        "there is no sheet `{name}` to draw; the sheets: {}",
+                        files.sheet_names()
+                    ),
+                )
+                .at_field("sheet")
+            })
+        })
+        .transpose()?;
     let n = ops.len();
     let mut included = vec![true; n];
     let mut op_sheets: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -741,7 +775,7 @@ pub(super) fn apply(
     let mut notices: BTreeMap<usize, Vec<Notice>> = BTreeMap::new();
     let mut touched: BTreeSet<usize> = fixes.iter().copied().collect();
     let (attempt, mut prepared, rewritten) = loop {
-        let mut at = Attempt::new(&files)?;
+        let mut at = Attempt::new(&files, only.is_some())?;
         for op in ops.iter().filter(|op| included[op.index]) {
             let applied = apply_op(&mut at, op, settings);
             if applied.refuse {
@@ -767,9 +801,17 @@ pub(super) fn apply(
         let mut prepared: BTreeMap<usize, PreparedSheet> = BTreeMap::new();
         // Rewrite each file once per attempt. A refusal belongs to the
         // touched sheets in that file, even if other files can be written.
-        let rewritten: Vec<_> = (0..at.rows.len()).map(|f| at.rewritten_rows(f)).collect();
+        let rewritten: Vec<_> = (0..at.rows.len())
+            .map(|f| {
+                if only.is_some_and(|k| files.rows[k].file_index != f || !touched.contains(&k)) {
+                    Ok(None)
+                } else {
+                    at.rewritten_rows(f)
+                }
+            })
+            .collect();
         for &k in &touched {
-            if failed.contains_key(&k) {
+            if only.is_some_and(|target| k != target) || failed.contains_key(&k) {
                 continue;
             }
             let original = &files.rows[k];
@@ -833,6 +875,13 @@ pub(super) fn apply(
     };
 
     touched.extend(failed.keys());
+    // Preserve the operation reach, but only the sheet actually validated
+    // has a verdict, a DWG to compare or records to draw and check.
+    if let (Some(k), Some(preview)) = (only, kept.as_deref_mut()) {
+        preview.reached = touched.iter().map(|&i| files.name(i).to_owned()).collect();
+        touched.retain(|&i| i == k);
+        failed.retain(|&i, _| i == k);
+    }
     let mut landed: Vec<usize> = touched
         .iter()
         .copied()
@@ -946,7 +995,14 @@ pub(super) fn apply(
 
     if let Some(kept) = kept.filter(|_| request.dry_run) {
         kept.records.clone_from(&records);
-        kept.objects = objects_changed(ops, &included, &done, &op_sheets, &files);
+        kept.objects = objects_changed(
+            ops,
+            &included,
+            &done,
+            &op_sheets,
+            &files,
+            only.map(|k| files.name(k)),
+        );
     }
 
     let operations: Vec<OperationOutcome> = ops
@@ -1068,7 +1124,7 @@ pub(super) fn apply(
             });
         }
         let landing = Landing {
-            objects: objects_changed(ops, &included, &done, &op_sheets, &files),
+            objects: objects_changed(ops, &included, &done, &op_sheets, &files, None),
             landed_on: files.names(&landed),
             failed_on: failed
                 .iter()
@@ -1125,6 +1181,7 @@ pub(super) fn apply(
             .or_else(|| failed.values().next()),
         touched.is_empty(),
         failures.iter().map(|f| f.sheet.as_str()).collect(),
+        only.map(|k| files.name(k)),
     );
     Ok(ChangeReport {
         set: files.folder.display().to_string(),
@@ -5498,7 +5555,7 @@ fn resolve(at: &mut Attempt, target: &Target, op: &Operation) -> Result<Found, B
                             ),
                             "target.id",
                         )),
-                        refuse: false,
+                        refuse: at.sheet_only,
                     }))
                 }
             }
@@ -5548,7 +5605,7 @@ fn resolve(at: &mut Attempt, target: &Target, op: &Operation) -> Result<Found, B
                             ),
                             "target.name",
                         )),
-                        refuse: false,
+                        refuse: at.sheet_only,
                     }))
                 }
                 (0, None) => Err(Box::new(Applied {
@@ -5667,7 +5724,7 @@ fn resolve_all(
                     ),
                     "target.group",
                 )),
-                refuse: false,
+                refuse: at.sheet_only,
             }));
         }
         (0, None) => {
@@ -5755,7 +5812,7 @@ fn resolve_all(
                 format!("group `{canonical}` has no objects on sheet `{sheet_name}`"),
                 "target.group",
             )),
-            refuse: false,
+            refuse: at.sheet_only,
         }));
     }
     Ok(out)
@@ -13820,9 +13877,18 @@ fn message(
     first_error: Option<&Error>,
     nothing: bool,
     marked: Vec<&str>,
+    only_sheet: Option<&str>,
 ) -> String {
     let landed_refs: Vec<&str> = landed.iter().map(String::as_str).collect();
-    let mut text = if nothing {
+    let mut text = if let Some(sheet) = only_sheet {
+        if nothing {
+            format!("the change set does not reach `{sheet}`")
+        } else if let Some(error) = first_error {
+            format!("`{sheet}` would refuse its part: {}", error.message)
+        } else {
+            format!("`{sheet}` would take its part")
+        }
+    } else if nothing {
         "the change set touches no sheet, and nothing was written".to_owned()
     } else if failed.is_empty() {
         format!(
@@ -14155,7 +14221,7 @@ pub(super) fn walk_guide(
     let name = files.name(k).to_owned();
     let checking = made.is_none();
     let mut made_now: BTreeMap<u64, String> = made.cloned().unwrap_or_default();
-    let mut at = Attempt::new(&files)?;
+    let mut at = Attempt::new(&files, false)?;
     let mut walked = Vec::with_capacity(steps.len());
     for (s, step) in steps.iter().enumerate() {
         let here = format!("guide.steps[{s}]");
