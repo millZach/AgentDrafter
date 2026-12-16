@@ -79,6 +79,25 @@ pub fn first_line(from: f64, step: f64, pixels: f64, up: bool) -> f64 {
     into * pixels
 }
 
+/// First device pixel of a paper edge. Use the shader's precision before
+/// rounding so a pan to a half pixel survives the trip through drawing
+/// units. Ties go towards the right or bottom, even off the canvas.
+pub fn edge_pixel(at: f64) -> f32 {
+    (at as f32 + 0.5).floor()
+}
+
+/// Which grid line shares this edge's pixel, or a value outside the canvas
+/// if none does. Decide before the shader loses precision in the step:
+/// multiplying a rounded step by the line number can break a half-pixel tie.
+pub fn edge_line(edge: f64, first: f64, step: f64) -> f32 {
+    let n = ((edge - first) / step).round();
+    if edge_pixel(first + n * step) == edge_pixel(edge) {
+        n as f32
+    } else {
+        f32::MAX
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +147,28 @@ mod tests {
         assert!((first_line(11.1, 0.25, 100.0, true) - 10.0).abs() < 1e-9);
         // Far from the origin, still in place.
         assert!((first_line(1_000_000.1, 0.25, 100.0, false) - 15.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn paper_edges_snap_to_the_nearest_pixel_with_half_pixels_rounding_up() {
+        assert_eq!(edge_pixel(19.4), 19.0);
+        assert_eq!(edge_pixel(19.5), 20.0);
+        assert_eq!(edge_pixel(19.6), 20.0);
+        assert_eq!(edge_pixel(20.0), 20.0);
+        assert_eq!(edge_pixel(-1.5), -1.0);
+        assert_eq!(edge_pixel(-0.5), 0.0);
+        // A half pixel after converting a pan to millimetres and back.
+        let top = 100.0 + 20.5 / 0.815;
+        assert_eq!(edge_pixel((top - 100.0) * 0.815), 21.0);
+    }
+
+    #[test]
+    fn a_grid_line_shares_the_edge_pixel_even_after_many_fractional_steps() {
+        let step = 32.1;
+        let right = 20.5 + 170.0 * step;
+        assert_eq!(edge_pixel(right), 5478.0);
+        assert_eq!(edge_line(right, 20.5, step), 170.0);
+        assert_eq!(edge_line(right + 2.0, 20.5, step), f32::MAX);
+        assert_eq!(edge_line(-0.5, 7.5, CLOSEST), -1.0);
     }
 }
