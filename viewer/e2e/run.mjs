@@ -89,6 +89,8 @@
 //            HTTP API and the command line, which its card and its band
 //            then say (#215); Undo last of a kept one; a deletion and
 //            undo while the band stays open, then Keep (#213);
+//            reach following an ID from a row to the shared template and
+//            back, including while the band is open (#208);
 //            and on a phone, chips that open into cards, and the peek.
 // - assistant: the assistant's panel (#156), on the fake agent, which a
 //            shim named claude and one named codex start, first on serve's
@@ -5190,6 +5192,15 @@ const checks = {
       return journalOf(folder).at(-1);
     };
     const cardText = (page, n) => page.locator(`[data-pcard="${n}"]`).textContent();
+    const watchPreviews = (page) => {
+      const previews = [];
+      page.on('request', (request) => {
+        if (!request.url().endsWith('/commands/display-list')) return;
+        const input = request.postDataJSON();
+        if (input?.change_set) previews.push(input);
+      });
+      return previews;
+    };
     const says = (page, n, words) =>
       page.waitForFunction(([k, w]) => document.querySelector(`[data-pcard="${k}"]`)?.textContent.includes(w), [n, words], { timeout: 30000 });
     const band = (page) => page.textContent('[data-preview]');
@@ -5217,12 +5228,7 @@ const checks = {
         // An agent proposes through the HTTP API while the page is open: a
         // toast names it, its card comes at the change, joined by a leader,
         // it is drawn dashed, and each sheet it reaches counts it.
-        const previews = [];
-        page.on('request', (request) => {
-          if (!request.url().endsWith('/commands/display-list')) return;
-          const input = request.postDataJSON();
-          if (input?.change_set) previews.push(input);
-        });
+        const previews = watchPreviews(page);
         const here = 'DP-LD-101 would take it. Open to check all 7.';
         const p1 = await http(server.base, 'propose', { set: 'demo-plant', change_set: moveService, by: 'Assistant' });
         assert(p1.ok && p1.result.proposal === 1, `proposed: ${JSON.stringify(p1.error)}`);
@@ -5512,6 +5518,71 @@ const checks = {
         // The refusals this check makes are the 422s the browser logs: the
         // refused keep, the fourth's card and band, and the fifth's band.
         assert(problems.filter((p) => !p.includes('422')).length === 0, problems.join('; '));
+        await context.close();
+        await server.stop();
+      }
+      {
+        // #208: the same ID now names a template object. A page on a
+        // previously unreached sheet learns of it without a full preview.
+        const folder = freshPlant('proposals-reach');
+        const circle = { op: 'add_circle', id: 'note', center: [2, 8, 0], radius: 0.2 };
+        const id = 'DP-LD-101/note';
+        const share = { operations: [{ op: 'delete', target: { id } }, { ...circle, template: 'templates/loop-2-wire.yaml' }] };
+        assert(sendChange(folder, { operations: [{ ...circle, sheet: SEVEN[0] }] }).ok, 'the note belongs to one row');
+        const server = await serve('127.0.0.1:0', folder);
+        const context = await b.newContext(LAPTOP);
+        const { page, problems } = await open(context, `${server.base}/?source=demo-plant&sheet=DP-LD-101`, SEVEN[0]);
+        await live(page);
+        const previews = watchPreviews(page);
+        const counted = async () => Object.entries(await counts(page)).filter(([, n]) => n === '1').map(([s]) => s);
+        const atSheet = (i, n) => page.waitForFunction(([sheet, step]) => {
+          const s = window.agentdrafterViewer.summary;
+          return s.sheet === sheet && s.preview && document.querySelector('[data-pv-sheet]')?.textContent.includes(step)
+            && document.querySelector('[data-pv="keep"]:enabled');
+        }, [SEVEN[i - 1], `${i} of ${n}`]);
+        const proposed = proposeIn(folder, move(id, 0.6));
+        assert(proposed.ok && proposed.result.sheets.join() === SEVEN[0], 'the move reaches only the row');
+        await says(page, 1, 'It would land.');
+        assert((await counted()).join() === SEVEN[0] && (await cardText(page, 1)).includes('DP-LD-101 ›'), 'one sheet on the card and tabs');
+        await page.click('[data-pcard="1"] [data-pc="show"]');
+        await atSheet(1, 1);
+        assert(await page.isDisabled('[data-pv="next"]'), 'no next sheet');
+        await page.click('[data-pv="close"]');
+        await page.click('.sheettabs .tab:has-text("DP-LD-102")');
+        await page.waitForFunction(() => window.agentdrafterViewer.summary.sheet === 'DP-LD-102' && !document.querySelector('[data-pcard]'));
+
+        previews.length = 0;
+        const shared = sendChange(folder, share);
+        assert(shared.ok, `the note moves to the template: ${JSON.stringify(shared.error)}`);
+        await says(page, 1, 'DP-LD-102 would take it. Open to check all 7.');
+        assert((await counted()).join() === SEVEN.join(), 'all seven tabs count the move');
+        assert((await cardText(page, 1)).includes('7 sheets ›'), 'the card now opens seven sheets');
+        assert((await page.getAttribute('[data-pcard="1"] [data-pc="keep"]', 'title')).includes('7 sheets'), 'Keep names the current reach');
+        assert(previews.length && previews.every((p) => p.sheet === SEVEN[1] && p.sheet_only && !p.all_or_none), 'only DP-LD-102 was previewed');
+        await page.waitForFunction(() => window.agentdrafterViewer.ghostExtent(1).length === 4);
+        await page.screenshot({ path: join(out, 'proposals-reach-102.png') });
+        shots.push('proposals-reach-102.png');
+        await page.click('.sheettabs .tab:has-text("DP-LD-101")');
+        await says(page, 1, 'DP-LD-101 would take it. Open to check all 7.');
+        await page.click('[data-pcard="1"] [data-pc="show"]');
+        await atSheet(1, 7);
+        assert((await band(page)).includes('on 7 sheets') && previews.at(-1).all_or_none, 'the band checks all seven');
+        await page.click('[data-pv="next"]');
+        await atSheet(2, 7);
+
+        // Undo while looking at a sheet that the proposal no longer reaches.
+        assert(agentIn(folder, 'undo', 'demo-plant', String(shared.result.journal_entry)).ok, 'the note is back in its row');
+        await atSheet(1, 1);
+        assert(await page.isDisabled('[data-pv="next"]') && (await tabMarks(page))[SEVEN[1]] === 'off', 'band and tabs now reach only the row');
+        assert(sendChange(folder, share).ok, 'the note is shared again with the band open');
+        await atSheet(1, 7);
+        await page.keyboard.press('ArrowRight');
+        await atSheet(2, 7);
+        const before = journalOf(folder).length;
+        await page.click('[data-pv="keep"]');
+        const kept = await grows(folder, before, 'Keep on the current sheets');
+        assert(kept.proposal === 1 && kept.landed_on.join() === SEVEN.join(), 'Keep reaches every sheet shown in the band');
+        assert(problems.length === 0, problems.join('; '));
         await context.close();
         await server.stop();
       }

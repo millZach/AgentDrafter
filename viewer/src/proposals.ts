@@ -1,7 +1,7 @@
 // Proposals as the page shows them (#155), as the prototype Zach picked on
 // 2026-11-19 shows them on the drawing (its variant B): the `proposals`
 // command's reply, which the server's event stream sends each time one is
-// made, kept or discarded, and what the page makes of it: what each is
+// made, kept, discarded or changes reach, and what the page makes of it: what each is
 // called, which sheets it reaches, what its card says from the core's
 // preview of it on the sheet shown, and where each card goes beside the
 // change it marks. Plain functions, tested without a browser.
@@ -19,7 +19,7 @@ export interface Proposal {
   /** The change sets and undos that landed after it was made, by their entries. */
   changed_since: number[];
   change_set: { operations?: Operation[]; fixes?: string[] };
-  /** The sheets it reached when it was made, in the set's order. */
+  /** Its current sheets in set order, or its original ones if refused whole. */
   sheets: string[];
 }
 
@@ -35,6 +35,34 @@ const plain = (text: string) => text.replace(/`/g, '');
 
 /** What a proposal does, in a few words, as its card names it: `Move service`. */
 export const proposalTitle = (p: Proposal): string => capital(operationsTitle(p.change_set.operations, p.change_set.fixes));
+
+/** A card's preview gives every sheet reached but only one verdict. A full preview gives both together. */
+export function proposalSheets(p: Pick<Proposal, 'sheets'>, report?: PreviewReport | null): string[] {
+  const reached = report?.sheet_only ? report.reached : report?.change.sheets.map((s) => s.sheet);
+  return reached?.length ? reached : p.sheets;
+}
+
+/** A preview on any sheet can update all the tabs. Ignore replies from before an edit or refused Keep. */
+export function currentProposals(
+  listed: readonly Proposal[],
+  replies: ReadonlyMap<string, { report: PreviewReport | null }>,
+  revisions: ReadonlyMap<number, number>,
+  generation: string,
+): Proposal[] {
+  const reports = new Map<number, PreviewReport>();
+  for (const [key, { report }] of replies) {
+    const n = Number(key.split('|', 1)[0]);
+    if (report && ghostCurrent(key, n, revisions, generation)) reports.set(n, report);
+  }
+  return listed.map((p) => {
+    const sheets = proposalSheets(p, reports.get(p.proposal));
+    return sheets === p.sheets ? p : { ...p, sheets };
+  });
+}
+
+/** The same Keep tip on the drawing and in the chat. */
+export const keepTip = (p: Proposal, refused: boolean): string =>
+  refused ? 'The set would refuse it now' : `Keep it: it lands on ${p.sheets.length > 1 ? `${p.sheets.length} sheets` : (p.sheets[0] ?? 'its sheet')}`;
 
 /** The proposals that reach `sheet`, the oldest first. */
 export const onSheet = (proposals: readonly Proposal[], sheet: string): Proposal[] =>
@@ -114,7 +142,7 @@ export function cardLines(p: Proposal, report: PreviewReport | null, journal: Jo
     lines.push({ tone: 'stale', icon: '↻', text: `Set changed since: ${sinceWords(p.changed_since, journal)} landed after it.` });
   }
   if (!report) return lines;
-  const n = report.sheet_only ? report.reached?.length || p.sheets.length : report.change.sheets.length;
+  const n = proposalSheets(p, report).length;
   const refused = report.change.sheets.filter((s) => !s.ok && s.error?.code !== 'shared_edit_failed');
   if (report.change.failed > 0) {
     const first = refused[0] ?? report.change.sheets.find((s) => !s.ok);

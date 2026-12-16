@@ -330,6 +330,66 @@ fn a_proposal_kept_after_the_set_changed_is_applied_to_the_set_as_it_stands() {
 }
 
 #[test]
+fn waiting_proposals_follow_the_same_id_between_a_row_and_its_template() {
+    let set = demo_set("current-reach");
+    let row = json!({"op": "add_circle", "sheet": "DEMO-001", "id": "note", "name": "spot", "center": [5, 5, 0], "radius": 0.5});
+    let shared = json!({"op": "add_circle", "template": "templates/ansi-b.yaml", "id": "note", "center": [5, 5, 0], "radius": 0.5});
+    let delete = json!({"op": "delete", "target": {"id": "DEMO-001/note"}});
+    let moved = json!({"operations": [{"op": "move", "target": {"id": "DEMO-001/note"}, "by": [0.1, 0, 0]}]});
+    lands(&set, json!({"operations": [row]}));
+    let first = propose_with(
+        &ProposeRequest {
+            set: set.clone(),
+            change_set: moved.clone(),
+            by: None,
+        },
+        &Settings::default(),
+        Interface::Mcp,
+    )
+    .unwrap();
+    assert_eq!(first.sheets, ["DEMO-001"]);
+    let saved = fs::read(&first.file).unwrap();
+
+    lands(&set, json!({"operations": [delete, shared]}));
+    assert_eq!(
+        waiting(&set).proposals[0].sheets,
+        ["DEMO-001", "DEMO-002", "DEMO-003"]
+    );
+    assert_eq!(fs::read(&first.file).unwrap(), saved);
+    let second = propose(&set, moved, None);
+    lands(&set, json!({"operations": [delete, row]}));
+    let listed = waiting(&set);
+    assert_eq!(listed.proposals[0].sheets, ["DEMO-001"]);
+    assert_eq!(listed.proposals[1].sheets, ["DEMO-001"]);
+
+    let named = propose(
+        &set,
+        json!({"operations": [{"op": "move", "target": {"name": "spot"}, "by": [0.1, 0, 0]}]}),
+        None,
+    );
+    lands(&set, json!({"operations": [delete]}));
+    // A missing ID still reaches its sheet even for the proposal originally
+    // on three. A missing name refuses the whole proposal, which stays listed.
+    let listed = waiting(&set);
+    assert_eq!(listed.proposals.len(), 3);
+    for p in listed.proposals {
+        assert_eq!(p.sheets, ["DEMO-001"]);
+    }
+    // Without the rows, each listing falls back to its own saved reach.
+    fs::remove_file(set.join("rows.yaml")).unwrap();
+    let listed = waiting(&set);
+    assert_eq!(listed.proposals[0].sheets, ["DEMO-001"]);
+    assert_eq!(
+        listed.proposals[1].sheets,
+        ["DEMO-001", "DEMO-002", "DEMO-003"]
+    );
+    for n in [first.proposal, second, named] {
+        discarded(&set, n).unwrap();
+    }
+    assert!(numbers(&set).is_empty());
+}
+
+#[test]
 fn a_keep_the_set_refuses_is_a_failed_attempt_and_the_proposal_still_waits() {
     let set = demo_set("keep-refused");
     let moved = json!({"operations": [{"op": "move", "target": {"id": "DEMO-002/heading"}, "by": [0.5, 0, 0]}]});

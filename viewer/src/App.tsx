@@ -159,11 +159,13 @@ import {
 } from './guides.ts';
 import {
   cardLines,
+  currentProposals,
   ghostCurrent,
   ghostKey as ghostKeyOf,
   ghostOf,
   onSheet,
   peekWords,
+  proposalSheets,
   proposalTitle,
   proposedWords,
   refusedProposals,
@@ -944,7 +946,7 @@ function DrawingWorkspace({
   const previewKeys = useRef(0);
   // The proposals waiting (#155), from the server's event stream, and the
   // numbers of those seen, so a new one is said in a toast.
-  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [listedProposals, setProposals] = useState<Proposal[]>([]);
   const proposalsSeen = useRef<Set<number> | null>(null);
   // The guides given on the set (#157), from the event stream, each worked
   // out on the set as it stands, and those seen, so a new one is said in a
@@ -1181,6 +1183,29 @@ function DrawingWorkspace({
     reportedAt: previewGeneration,
     now: generationOf(null, ''),
   });
+
+  // The stream covers even sheets we have never drawn. A current card
+  // preview can tell us the reach before the stream catches up (#208).
+  const ghostAt = `${epoch}:${versions[ANY] ?? 0}`;
+  ghostGeneration.current = ghostAt;
+  const proposals = useMemo(
+    () => currentProposals(listedProposals, ghostReplies, ghostRevisions.current, ghostAt),
+    [listedProposals, ghostReplies, ghostAt],
+  );
+  const openProposalNow = preview?.proposal ? (proposals.find((p) => p.proposal === preview.proposal?.proposal) ?? preview.proposal) : null;
+  const previewSheets = preview ? proposalSheets(openProposalNow ?? preview.send.template, previewCurrent ? previewReport : null) : [];
+  const previewEdit = preview && { ...preview.send.template, sheets: previewSheets };
+
+  // An edit or undo can leave the sheet we were looking at outside the
+  // proposal. Follow it to the first sheet it still reaches.
+  const goTo = preview?.proposal && previewCurrent && !previewSheets.some((s) => upper(s) === upper(wanted ?? summary?.sheet ?? ''))
+    ? previewSheets[0]
+    : undefined;
+  useEffect(() => {
+    if (!goTo) return;
+    setWanted(goTo);
+    setWantedLayout(null);
+  }, [goTo]);
 
   // Each sheet asked for is drawn by the server once, then kept, until an
   // entry of the journal touches it: then the set as it is now is asked
@@ -1579,7 +1604,7 @@ function DrawingWorkspace({
       setStream,
       fetch,
       (text) => {
-        // The proposals waiting, as each is made, kept or discarded.
+        // The proposals waiting, including changes to which sheets they reach.
         const replied = JSON.parse(text) as { ok: boolean; result?: ProposalsReport };
         if (!replied.ok || !replied.result) return;
         const list = replied.result.proposals;
@@ -2367,7 +2392,7 @@ function DrawingWorkspace({
     const was = preview;
     if (!was || !previewCurrent || !previewDrawn) return;
     if (was.proposal) {
-      keepProposal(was.proposal);
+      keepProposal({ ...was.proposal, sheets: previewSheets });
       return;
     }
     endPreview(was.home, was.homeLayout, was.picked);
@@ -2379,7 +2404,7 @@ function DrawingWorkspace({
     // Capture the entry with the current preview, before the send waits in
     // the queue. Our last change may have replied ahead of the journal.
     const newestSeen = Math.max(journal ? newest(journal) : 0, ownLatest ?? 0);
-    const toSend = { ...was.send, change_set: changeSet, newestSeen };
+    const toSend = { ...was.send, change_set: changeSet, sheets: previewSheets, newestSeen };
     const onReply = runId !== undefined ? (reply: ChangeReply) => guideReplied(reply, runId) : undefined;
     // An edit in quick properties that did not land shows its value again.
     void sendChange(toSend, undefined, onReply).then((ok) => ok || setPropsReset((n) => n + 1));
@@ -2690,7 +2715,7 @@ function DrawingWorkspace({
   }
   const stepPreview = (by: number) => {
     if (!preview) return;
-    const next = previewStep(preview.send.template.sheets, summary?.sheet ?? wanted ?? preview.home, by);
+    const next = previewStep(previewSheets, summary?.sheet ?? wanted ?? preview.home, by);
     setWanted(next);
     setWantedLayout(null);
   };
@@ -2744,16 +2769,12 @@ function DrawingWorkspace({
     log(`Proposal ${open.proposal} has ended: it is no longer waiting`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [proposals]);
-  // The proposal opened, as the stream says it now: what has landed since.
-  const openProposalNow = preview?.proposal ? (proposals.find((p) => p.proposal === preview.proposal?.proposal) ?? preview.proposal) : null;
 
   // The proposals waiting on the sheet shown as it is (#155), each drawn
   // dashed with its card at the change, from `display-list` with its change
   // set, as a preview is drawn: asked for once for each state of the set.
   const ghostsOn = at === null && !preview && !onPreview && !!summary && summary.entry === null && summary.preview == null;
   const here = ghostsOn && summary ? onSheet(proposals, summary.sheet) : [];
-  const ghostAt = `${epoch}:${versions[ANY] ?? 0}`;
-  ghostGeneration.current = ghostAt;
   const ghostKey = (p: Proposal) =>
     ghostKeyOf(p.proposal, ghostRevisions.current.get(p.proposal) ?? 0, summary?.sheet ?? '', summary?.layout ?? '', ghostAt);
   const wantedGhosts = here.map(ghostKey).join(' ');
@@ -3603,7 +3624,7 @@ function DrawingWorkspace({
         {sheets.map((s) => {
           // In a preview, each sheet it reaches says what would become of
           // it, and a sheet it does not reach is greyed and stays shut.
-          const reaches = !preview || preview.send.template.sheets.some((x) => upper(x) === upper(s));
+          const reaches = !preview || previewSheets.some((x) => upper(x) === upper(s));
           const verdict = previewMarks?.get(upper(s));
           const dot = preview ? (
             verdict ? <VerdictMark state={verdict.state} /> : null
@@ -3864,9 +3885,9 @@ function DrawingWorkspace({
             onTyped={setTyped}
             warning={barWarning({ tool: toolState, previewing: !!preview })}
             band={
-              preview ? (
+              preview && previewEdit ? (
                 <PreviewBand
-                  edit={preview.send.template}
+                  edit={previewEdit}
                   sheet={summary?.sheet ?? preview.home}
                   report={previewReport}
                   refreshing={!!previewReport && !previewCurrent}

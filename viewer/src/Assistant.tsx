@@ -45,7 +45,7 @@ import {
   type UnavailableAgent,
 } from './assistant.ts';
 import type { JournalReport } from './journal.ts';
-import { proposalTitle, type CardLine, type Proposal, type Standing } from './proposals.ts';
+import { keepTip, proposalTitle, type CardLine, type Proposal, type Standing } from './proposals.ts';
 
 export type Side = 'chat' | 'journal';
 
@@ -506,7 +506,7 @@ function ChatProposal({ n, part, proposals, journal, cardView, proposalBusy, onO
           className={`btn sm ${view.standing === 'warn' ? 'warn' : 'primary'}`}
           data-pc="keep"
           disabled={proposalBusy || !view.acts.keep}
-          title={refused ? 'The set would refuse it now' : `Keep it: it lands on ${p.sheets.length > 1 ? `${p.sheets.length} sheets` : (p.sheets[0] ?? 'its sheet')}`}
+          title={keepTip(p, refused)}
           onClick={() => onKeep(p)}
         >
           {refused ? 'Can’t keep' : 'Keep'}
