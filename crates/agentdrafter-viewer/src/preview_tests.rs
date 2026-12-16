@@ -163,6 +163,101 @@ fn a_strike_crosses_its_box_and_dashes_break_a_line() {
 }
 
 #[test]
+fn dashes_inside_the_canvas_are_unchanged() {
+    let canvas = [0.0, 0.0, 1000.0, 800.0];
+    for line in [
+        [0.0, 0.0, 20.0, 0.0],
+        [703.5, 42.25, 30.0, 793.75],
+        [1000.0, 800.0, 1000.0, 798.0],
+    ] {
+        assert_eq!(dashed_in(line, 5.5, 4.4, canvas), dashed(line, 5.5, 4.4));
+    }
+}
+
+#[test]
+fn a_distant_base_costs_only_the_dashes_on_the_canvas() {
+    let canvas = [0.0, 0.0, 1000.0, 800.0];
+    let draw = |line| dashed_in(line, 5.0, 4.0, canvas);
+    assert!(draw([-1e9, -1.0, 500.0, -1.0]).is_empty());
+    assert!(draw([-1e9, 400.0, -1.0, 400.0]).is_empty());
+    assert!(draw([-500.0, 100.0, 100.0, -500.0]).is_empty());
+
+    for line in [
+        [-1e9, 400.0, 500.0, 400.0],
+        [-1e12, -1e12, 500.0, 400.0],
+        [500.0, 400.0, 1e15, 1e15],
+        [-1e18, 400.0, 1e18, 400.0],
+    ] {
+        let dashes = draw(line);
+        assert!((50..=150).contains(&dashes.len()), "{line:?}");
+        for [x0, y0, x1, y1] in dashes {
+            for (x, y) in [(x0, y0), (x1, y1)] {
+                assert!((0.0..=1000.0).contains(&x) && (0.0..=800.0).contains(&y));
+            }
+            assert!((x1 - x0).hypot(y1 - y0) <= 5.0 + 1e-9);
+        }
+    }
+    assert_eq!(
+        draw([-1e9, 400.0, 500.0, 400.0])[0],
+        [0.0, 400.0, 4.0, 400.0]
+    );
+    // The diagonal crosses the top at x = 100 to within a fraction of
+    // a pixel, even when subtracting the base would lose whole pixels.
+    let [x, y, _, _] = draw([-1e18, -1e18, 500.0, 400.0])[0];
+    assert!((x - y - 100.0).abs() < 1e-9);
+    let dashes = draw([36.75, 24.3, 123456.0, 789012.0]);
+    assert_eq!(dashes.last().unwrap()[3], 800.0);
+}
+
+#[test]
+fn panning_across_a_dash_or_a_gap_keeps_the_pattern_at_the_base() {
+    // Compare clipping first with trimming the original dashes at both edges.
+    let canvas = [0.0, 0.0, 20.0, 10.0];
+    for step in -4..=80 {
+        let x = -f64::from(step) / 4.0;
+        let line = [x, 0.0, x + 64.0, 0.0];
+        let expected: Vec<_> = dashed(line, 5.0, 4.0)
+            .into_iter()
+            .filter(|d| d[2] > 0.0 && d[0] < 20.0)
+            .map(|[a, y, b, _]| [a.max(0.0), y, b.min(20.0), y])
+            .collect();
+        assert_eq!(dashed_in(line, 5.0, 4.0, canvas), expected, "base {x}");
+    }
+    // Only the last pixel is on screen, in a gap.
+    assert!(dashed_in([20.0, 16.0, 20.0, 9.0], 5.0, 4.0, canvas).is_empty());
+}
+
+#[test]
+fn clipping_keeps_edge_strokes_and_handles_degenerate_guides() {
+    let canvas = [0.0, 0.0, 20.0, 10.0];
+    let line = [20.0, 12.0, 20.0, -8.0];
+    assert_eq!(
+        dashed_in(line, 5.0, 4.0, canvas),
+        [[20.0, 10.0, 20.0, 7.0], [20.0, 3.0, 20.0, 0.0]]
+    );
+    for (dash, gap) in [
+        (0.0, 4.0),
+        (-1.0, 4.0),
+        (5.0, 0.0),
+        (5.0, -5.0),
+        (1e-30, 1e-30),
+    ] {
+        assert_eq!(
+            dashed_in(line, dash, gap, canvas),
+            [[20.0, 10.0, 20.0, 0.0]]
+        );
+    }
+    for invalid in [
+        [2.0, 1.0, 2.0, 1.0],
+        [f64::NAN, 0.0, 2.0, 1.0],
+        [2.0, 1.0, 2.0, f64::INFINITY],
+        [2.0, f64::NEG_INFINITY, 2.0, 1.0],
+    ] {
+        assert!(dashed_in(invalid, 5.0, 4.0, canvas).is_empty());
+    }
+}
+
+#[test]
 fn preview_preserves_old_clip_boundaries_and_resolves_viewport_clip_polygons() {
     let circle = vec![[65.0, 40.0], [50.0, 55.0], [35.0, 40.0], [50.0, 25.0]];
     let mut old_item = stroke(0, vec![vec![[38.0, 25.0], [56.0, 55.0]]]);
