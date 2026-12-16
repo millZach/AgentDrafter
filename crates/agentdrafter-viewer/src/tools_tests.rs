@@ -446,13 +446,114 @@ fn moving_a_templates_object_warns_and_names_its_sheets_with_row_snaps_as_coordi
     assert_eq!(
         op["from"],
         json!({"snap": {"id": "DP-LD-101/border", "snap": "endpoint", "which": "points[0]"}}),
-        "a snap on a template's object stays a snapped point"
+        "a fixed snap on a template's object stays a snapped point"
     );
     assert_eq!(
         op["to"],
         json!([2.0, 6.5, 0]),
         "a snap on a row's own object goes as its coordinates"
     );
+}
+
+/// The template's title (object 1) as the given kind of snap target.
+fn tools_with_title(kind: &str) -> Tools {
+    let mut sheet = context();
+    sheet.objects[1].kind = kind.to_owned();
+    let mut t = Tools::default();
+    t.load(sheet);
+    t
+}
+
+#[test]
+fn template_move_copy_and_polar_array_take_text_and_attribute_nodes_as_coordinates() {
+    for (kind, which) in [("text", None), ("insert", Some("objects[2]"))] {
+        let mut t = tools_with_title(kind);
+        let node = Taken {
+            z: 3.0,
+            ..snapped(5.0, 1.0, SnapKind::Node, 1, which)
+        };
+        let insertion = snapped(7.0, 1.0, SnapKind::Insertion, 1, which);
+        for tool in [ToolKind::Move, ToolKind::Copy] {
+            t.start(tool, &[0]);
+            t.point(node.clone());
+            let mut out = t.point(insertion.clone());
+            if tool == ToolKind::Copy {
+                out = t.input("", None);
+            }
+            let op = &operations(&out)[0];
+            assert_eq!(op["from"], json!([5.0, 1.0, 3.0]), "{op}");
+            assert_eq!(op["to"]["snap"]["id"], "DP-LD-101/title");
+            assert_eq!(op["to"]["snap"]["snap"], "insertion");
+            assert_eq!(op["to"]["snap"]["which"].as_str(), which);
+        }
+        t.start_word("ARRAYPOLAR", &[0]);
+        t.point(node.clone());
+        let op = &operations(&t.input("", None))[0];
+        assert_eq!(op["center"], json!([5.0, 1.0, 3.0]));
+
+        // Moving the row's device only resolves the node on this sheet.
+        t.start(ToolKind::Move, &[2]);
+        t.point(node);
+        let op = &operations(&t.point(at(8.0, 2.0)))[0];
+        assert_eq!(op["from"]["snap"]["id"], "DP-LD-101/title");
+        assert_eq!(op["from"]["snap"]["snap"], "node");
+        assert_eq!(op["from"]["snap"]["which"].as_str(), which);
+    }
+}
+
+#[test]
+fn template_move_keeps_fixed_snaps_including_block_linework() {
+    for (kind, snap, which) in [
+        ("line", SnapKind::Endpoint, Some("from")),
+        ("point", SnapKind::Node, None),
+        ("insert", SnapKind::Endpoint, Some("objects[0].to")),
+        ("insert", SnapKind::Midpoint, Some("objects[0]")),
+        ("insert", SnapKind::Center, Some("objects[1]")),
+        ("insert", SnapKind::Quadrant, Some("objects[1].0")),
+        ("mtext", SnapKind::Insertion, None),
+        ("leader", SnapKind::Insertion, None),
+        ("dimension", SnapKind::Node, Some("defpoints[0]")),
+        ("mleader", SnapKind::Endpoint, Some("leaders[0][0]")),
+        ("table", SnapKind::Insertion, None),
+    ] {
+        let mut t = tools_with_title(kind);
+        t.start(ToolKind::Move, &[0]);
+        t.point(snapped(5.0, 1.0, snap, 1, which));
+        let op = &operations(&t.point(at(8.0, 2.0)))[0];
+        assert_eq!(op["from"]["snap"]["snap"], json!(snap), "{kind}: {op}");
+        assert_eq!(op["from"]["snap"]["which"].as_str(), which);
+    }
+}
+
+#[test]
+fn template_move_takes_table_grid_and_multileader_content_snaps_as_coordinates() {
+    for (kind, snap, which) in [
+        ("mleader", SnapKind::Insertion, None),
+        ("mleader", SnapKind::Endpoint, Some("landing")),
+        ("table", SnapKind::Endpoint, Some("borders[1].to")),
+        ("table", SnapKind::Midpoint, Some("borders[1]")),
+    ] {
+        let mut t = tools_with_title(kind);
+        t.start(ToolKind::Move, &[0]);
+        t.point(at(8.0, 2.0));
+        let op = &operations(&t.point(snapped(5.0, 1.0, snap, 1, which)))[0];
+        assert_eq!(op["to"], json!([5.0, 1.0, 0]), "{kind}: {op}");
+    }
+}
+
+#[test]
+fn template_move_checks_both_objects_of_a_table_intersection() {
+    let mut t = tools_with_title("table");
+    for snap in [SnapKind::Intersection, SnapKind::ApparentIntersection] {
+        for (object, with) in [(0, 1), (1, 0)] {
+            let mut crossing = snapped(5.0, 1.0, snap, object, Some("0"));
+            crossing.snap.as_mut().unwrap().with = Some(with);
+            t.start(ToolKind::Move, &[0]);
+            t.point(crossing);
+            let op = &operations(&t.point(at(8.0, 2.0)))[0];
+            assert_eq!(op["from"], json!([5.0, 1.0, 0]), "{op}");
+        }
+    }
 }
 
 #[test]
