@@ -46,8 +46,8 @@
 //            longer be undone, and the journal says the viewer accepted;
 // - late:    a sheet's reply that comes after a change to that sheet landed
 //            is not kept: going back to the sheet asks for it again;
-// - rewind:  a journal cut back, as a commit rolled back cuts it, drops
-//            the drawings kept and draws the set as it is;
+// - rewind:  after a rollback, Undo last takes the remaining change set
+//            and the page draws another client's edit that reuses a number;
 // - follow:  a picked object stays picked as objects before it are
 //            deleted, and the pick clears when it is deleted itself;
 // - tools:   the drawing tools, by mouse, by alias and typed coordinates,
@@ -1599,66 +1599,109 @@ const checks = {
     }
   },
 
-  /**
-   * A journal cut back, as a commit rolled back cuts it, with the set's
-   * files put back: the page drops what it kept and draws the set as it is.
-   */
+  /** Roll back the page's second Move, then undo the first or reuse the second's number. */
   async rewind() {
-    const folder = freshPlant('rewind');
-    const server = await serve('127.0.0.1:0', folder);
+    const server = await serve('127.0.0.1:0');
     const b = await browser();
-    try {
+    const rolledBack = async (name) => {
+      const folder = freshPlant(name);
       const context = await b.newContext(LAPTOP);
-      // Each time the set as it is now is asked for its DP-LD-101.
-      const drawnLive = [];
-      await context.route('**/commands/display-list', async (route) => {
-        const input = route.request().postDataJSON() ?? {};
-        if (input.sheet === 'DP-LD-101' && input.entry === undefined) drawnLive.push(performance.now());
+      // Let both change replies win the race with the journal. Otherwise
+      // the event can draw entry 2 first and the page never records it as its own.
+      const events = Promise.withResolvers();
+      await context.route(`${server.base}/events`, async (route) => {
+        await events.promise;
         await route.continue();
       });
-      const { page, problems } = await open(context, `${server.base}/?source=demo-plant&sheet=DP-LD-101`, 'DP-LD-101');
-      await live(page);
+      const { page, problems } = await open(context, `${server.base}/?source=${name}/demo-plant&sheet=DP-LD-101`, 'DP-LD-101');
       const start = await objectOf(page, 'DP-LD-101/device');
-      const at = (left) =>
+      const movedBy = (dx) =>
         page.waitForFunction(
           ([place, wanted]) => Math.abs(window.agentdrafterViewer.bounds([place])[0] - wanted) < 1e-6,
-          [start.place, left],
+          [start.place, start.bounds[0] + dx],
           { timeout: 15000 },
         );
+      const moveDevice = async () => {
+        await viewAtRest(page);
+        // Pick the top of the device, clear of the wire through its middle.
+        const point = await page.evaluate((place) => {
+          const probe = window.agentdrafterViewer;
+          const [left, , right, top] = probe.bounds([place]);
+          const v = probe.view();
+          const r = document.querySelector('.stage').getBoundingClientRect();
+          return [r.left + ((left + right) / 2 - v.left) * v.scale, r.top + (v.top - top + 0.02) * v.scale];
+        }, start.place);
+        await page.mouse.click(...point);
+        await page.waitForSelector('.qp:has-text("FT-101")');
+        await page.click('.rb[data-tool="move"]');
+        await page.waitForSelector('.cmdbar:has-text("the base point")');
+        await page.keyboard.type('0,0');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.cmdbar:has-text("where that point goes")');
+        await page.keyboard.type('@0.5,0');
+        await page.keyboard.press('Enter');
+      };
+      await page.keyboard.press('F3'); // Pick without snapping.
+      await moveDevice();
+      await movedBy(0.5);
       const set = join(folder, 'demo-plant');
       const journalFile = join(set, '.agentdrafter', 'journal.jsonl');
-      assert(sendChange(folder, move('DP-LD-101/device', 0.5)).ok, 'change set 1');
-      await at(start.bounds[0] + 0.5);
-      const rowsAfterFirst = readFileSync(join(set, 'rows.yaml'));
-      const journalAfterFirst = readFileSync(journalFile);
-      assert(sendChange(folder, move('DP-LD-101/device', 0.5)).ok, 'change set 2');
-      await at(start.bounds[0] + 1);
-      await page.waitForFunction(() => document.querySelector('.va-jhead')?.textContent?.includes('2 entries'));
-      // Change set 2 rolled back: its files as they were, and the journal
-      // cut back to its length before.
-      writeFileSync(join(set, 'rows.yaml'), rowsAfterFirst);
-      writeFileSync(journalFile, journalAfterFirst);
-      await page.waitForFunction(() => document.querySelector('.va-jhead')?.textContent?.includes('1 entry'), null, { timeout: 15000 });
-      await at(start.bounds[0] + 0.5);
+      // Undo checks the saved DWG too. Restore it with the row before
+      // the journal tells the page the set has gone back.
+      const files = [join(set, 'rows.yaml'), join(set, 'dwg', 'DP-LD-101.dwg'), journalFile];
+      const afterFirst = files.map((file) => readFileSync(file));
+      await moveDevice();
+      await movedBy(1);
+      const undo = page.locator('button[data-act="undo"]');
+      assert((await undo.textContent()).includes('#2'), 'Undo last names the second Move before the journal arrives');
+      events.resolve();
+      await live(page);
+      await journalTab(page);
+      const entries = (count) => page.locator('.va-jhead').getByText(count, { exact: true }).waitFor();
+      await entries('2 entries');
+      files.forEach((file, i) => writeFileSync(file, afterFirst[i]));
+      await entries('1 entry');
+      await movedBy(0.5);
+      return { page, problems, folder, journalFile, entries, movedBy, undo };
+    };
+    try {
+      {
+        const { page, problems, folder, movedBy, undo } = await rolledBack('rewind-undo');
+        assert((await undo.textContent()).includes('#1'), 'Undo last names the remaining Move');
+        const [response] = await Promise.all([page.waitForResponse('**/commands/undo'), undo.click()]);
+        const reply = await response.json();
+        assert(reply.ok, `Undo last after rollback: ${JSON.stringify(reply.error)}`);
+        await movedBy(0);
+        const last = agentIn(folder, 'journal', 'demo-plant').result.entries.at(-1);
+        assert(last.kind === 'undo' && JSON.stringify(last.undid) === '[1]', `Undo last took entry 1: ${JSON.stringify(last)}`);
+        assert(problems.length === 0, problems.join('; '));
+        await page.close();
+      }
+      const { page, problems, folder, journalFile, entries, movedBy } = await rolledBack('rewind-reuse');
+      const nextDrawing = () =>
+        page.waitForRequest((request) => {
+          if (!request.url().endsWith('/commands/display-list')) return false;
+          const input = request.postDataJSON();
+          return input.sheet === 'DP-LD-101' && input.entry === undefined;
+        }, { timeout: 15000 });
+      // Another client's entry 2 moves the device to a different place.
+      const redrawn = nextDrawing();
+      const changed = sendChange(folder, move('DP-LD-101/device', 0.25));
+      assert(changed.ok && changed.result.journal_entry === 2, 'the command line reused entry 2');
+      await redrawn;
+      await entries('2 entries');
+      await movedBy(0.75);
 
-      // A journal whose first entry is taken away, its newest still the
-      // same number: [1, 2] to [2]. The drawings kept are dropped too, and
-      // the sheet shown is asked for again.
-      assert(sendChange(folder, move('DP-LD-101/device', 0.5)).ok, 'change set 2, again');
-      await at(start.bounds[0] + 1);
-      await page.waitForFunction(() => document.querySelector('.va-jhead')?.textContent?.includes('2 entries'));
-      await sleep(500);
-      const asked = drawnLive.length;
-      // The first entry's lines: the entry, written pending, and the line
-      // that marks it done.
+      // Take away the first entry, its pending and done lines, leaving
+      // the newest number unchanged. The sheet must be asked for again.
       const lines = readFileSync(journalFile, 'utf8').split('\n');
       const first = JSON.parse(lines[0]).entry;
+      const askedAgain = nextDrawing();
       writeFileSync(journalFile, lines.filter((line) => line === '' || JSON.parse(line).entry !== first).join('\n'));
-      await page.waitForFunction(() => document.querySelector('.va-jhead')?.textContent?.includes('1 entry'), null, { timeout: 15000 });
-      for (let waited = 0; drawnLive.length <= asked && waited < 15000; waited += 100) await sleep(100);
-      assert(drawnLive.length > asked, `the sheet shown is asked for again once the journal's first entry is gone: ${drawnLive.length} after ${asked}`);
+      await askedAgain;
+      await entries('1 entry');
       assert(problems.length === 0, problems.join('; '));
-      return { cut_back_to: 1, first_entry_taken_away: true };
+      return { cut_back_to: 1, undid: 1, reused: 2, first_entry_taken_away: true };
     } finally {
       await b.close();
       await server.stop();

@@ -52,6 +52,8 @@ import {
   firstSheet,
   journalReplaced,
   recordedEntries,
+  replyEntry,
+  resetOwnChanges,
   lastUndoable,
   newest,
   notIssued,
@@ -1061,7 +1063,6 @@ function DrawingWorkspace({
   const versionsNow = useRef(versions);
   const epochNow = useRef(epoch);
   versionsNow.current = versions;
-  epochNow.current = epoch;
   const atNow = useRef(at);
   const keys = useRef(0);
   const tabs = useRef<HTMLElement>(null);
@@ -1565,6 +1566,7 @@ function DrawingWorkspace({
           if (replaced) {
             replies.current.clear();
             ghostRevisions.current.clear();
+            resetOwnChanges(ownEntries.current, journalDrew.current, setOwnLatest, setOwnRev);
             epochNow.current += 1;
             setEpoch(epochNow.current);
           }
@@ -1977,9 +1979,10 @@ function DrawingWorkspace({
   // waiting for the journal.
   // Gives whether it landed on any sheet.
   const sendOne = async (s: ToolSend, keep?: number, onReply?: (reply: ChangeReply) => void): Promise<boolean> => {
+    const sentEpoch = epochNow.current;
     const landed = (reply: ChangeReply | undefined) => {
       const sheets = (reply?.sheets ?? []).filter((x) => x.ok).map((x) => upper(x.sheet));
-      const entry = reply?.journal_entry;
+      const entry = replyEntry(reply?.journal_entry, sentEpoch, epochNow.current);
       if (isDwg && reply?.revision_dwg) {
         const revPath = resolveBeside(source, reply.revision_dwg);
         const revSha = reply.revision?.sha256 ?? `${entry ?? Date.now()}`;
@@ -2995,7 +2998,7 @@ function DrawingWorkspace({
   // A drafter's own edit, landed but not yet in the journal the page holds,
   // is the newest an undo can take: Undo last takes it, not the one before
   // it, which would undo both.
-  const undoable = ownLatest !== null && (!journal || newest(journal) < ownLatest) ? ownLatest : journal ? lastUndoable(journal) : null;
+  const undoable = lastUndoable(journal, ownLatest);
   // Undo last and Accept wait while anything is busy, or any change set this page sent has not replied.
   const busyNow = busy ?? (sending > 0 ? 'change' : null);
   const blocked = !!journal && (!!journal.inconsistent || (!!lastAccept && pending.length === 0) || (isDwg && pending.length === 0));

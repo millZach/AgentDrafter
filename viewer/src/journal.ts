@@ -219,8 +219,10 @@ export function notIssued(report: JournalReport): Entry[] {
   return report.entries.filter((e) => e.kind === 'change_set' && !e.undone_by && !e.issued_by);
 }
 
-/** The change set Undo last undoes: the newest an undo can take, or none. */
-export function lastUndoable(report: JournalReport): number | null {
+/** Undo last takes our latest landed change only until the journal catches up. */
+export function lastUndoable(report: JournalReport | null, ownLatest: number | null = null): number | null {
+  if (ownLatest !== null && (!report || newest(report) < ownLatest)) return ownLatest;
+  if (!report) return null;
   const can = report.can_undo;
   return can.length ? (can[can.length - 1] ?? null) : null;
 }
@@ -288,6 +290,27 @@ export function journalReplaced(seen: ReadonlyMap<number, string>, report: Journ
     if (now.get(entry) !== was) return true;
   }
   return false;
+}
+
+/**
+ * After replacement, the journal covers every entry through its newest.
+ * Any number that comes after it can belong to a different change set.
+ */
+export function resetOwnChanges(
+  ownEntries: Set<number>,
+  journalDrew: Set<number>,
+  setOwnLatest: (entry: null) => void,
+  setOwnRev: (revision: null) => void,
+): void {
+  ownEntries.clear();
+  journalDrew.clear();
+  setOwnLatest(null);
+  setOwnRev(null);
+}
+
+/** A late reply can still refresh the drawing, but its number belongs to the old journal. */
+export function replyEntry(entry: number | undefined, sentEpoch: number, epoch: number): number | undefined {
+  return sentEpoch === epoch ? entry : undefined;
 }
 
 /** The entries that came after `seen`, the oldest first. */
