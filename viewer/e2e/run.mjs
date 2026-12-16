@@ -1793,6 +1793,50 @@ const checks = {
     const middle = (box) => [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
     const bar = (page) => page.evaluate(() => document.querySelector('.cmdbar').textContent);
     try {
+      // No ink on the edges, all four on major grid lines. Read the live
+      // canvas at each display density: the PNG probe always draws at 1x.
+      writeFileSync(join(scratch, 'grid.yaml'), `units: mm
+paper: [200, 100]
+objects:
+  - line: {from: [80, 40, 0], to: [120, 60, 0]}
+`);
+      for (const ratio of [1, 2]) {
+        const context = await b.newContext({ ...LAPTOP, deviceScaleFactor: ratio });
+        const { page, problems } = await open(context, `${server.base}/?source=grid.yaml`, null);
+        await page.evaluate(async (ratio) => {
+          const canvas = document.querySelector('.stage');
+          const gl = canvas.getContext('webgl2');
+          const { width, height } = canvas;
+          const pixels = new Uint8Array(width * height * 4);
+          // Pan in device pixels, including an exact half at fractional zoom.
+          for (const [scale, pan] of [[2.5, 0], [2.5, 0.3], [2.5, -0.4], [0.815, 0.5]]) {
+            const margin = 20 + pan / ratio;
+            window.agentdrafterViewer.show({ left: -margin / scale, top: 100 + margin / scale, scale });
+            // Read in the draw's frame, before the browser discards the buffer.
+            await new Promise(requestAnimationFrame);
+            gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+            const start = Math.round(margin * ratio);
+            const right = Math.round((margin + 200 * scale) * ratio);
+            const bottom = Math.round((margin + 100 * scale) * ratio);
+            // Across a dash and its gap, exactly one CSS pixel of edge or
+            // grid respectively, with bare model space on both sides.
+            for (const [side, at] of Object.entries({ left: start, right, top: start, bottom })) {
+              for (const [along, color] of [[3, '86,96,110'], [7, '49,58,70']]) {
+                for (let i = -1; i <= ratio; i++) {
+                  const cross = start + along * ratio;
+                  const [x, y] = side === 'left' || side === 'right' ? [at + i, cross] : [cross, at + i];
+                  const index = ((height - 1 - y) * width + x) * 4;
+                  const rgb = pixels.subarray(index, index + 3).join();
+                  const expected = i < 0 || i === ratio ? '33,40,48' : color;
+                  if (rgb !== expected) throw new Error(`${side} at ${ratio}x, scale ${scale}, pan ${pan}: pixel (${x},${y}) is ${rgb}, expected ${expected}`);
+                }
+              }
+            }
+          }
+        }, ratio);
+        assert(problems.length === 0, problems.join('; '));
+        await context.close();
+      }
       // A laptop.
       {
         const context = await b.newContext(LAPTOP);

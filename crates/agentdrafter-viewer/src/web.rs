@@ -76,7 +76,7 @@ use web_sys::{
 use agentdrafter_core::{object_bounds, pick, Bounds, Color, DisplayList, DisplaySnap, Shape};
 
 use crate::ghosts::{self, Ghost};
-use crate::grid::{first_line, grid};
+use crate::grid::{edge_line, edge_pixel, first_line, grid};
 use crate::mesh::{read_reply, screen_rgba, Kind, Mesh, Run, Span};
 use crate::overlay::{crosshair, marker, triangles, Segment};
 use crate::preview::{self, Preview};
@@ -290,22 +290,33 @@ const BACKDROP_FRAGMENT: &str = r#"#version 300 es
 precision highp float;
 uniform vec2 u_size;
 uniform vec3 u_background;
-// The grid: where the first line falls from the canvas's left and top
-// edges and the device pixels between lines, for the minor lines and the
-// major; a step of 0 draws none.
-uniform vec4 u_minor;
-uniform vec4 u_major;
+// First major line from the left and top, device pixels per visible step,
+// and the number of visible intervals per major step. Zero hides the grid.
+uniform vec4 u_grid;
+// Grid line numbers that share the four paper edges' pixels.
+uniform vec4 u_edge_lines;
 // How wide a line is, in device pixels.
 uniform float u_line;
 uniform vec3 u_minor_color;
 uniform vec3 u_major_color;
-// The paper's edge, [left, top, right, bottom] in device pixels, whole
-// pixels, dashed: a line u_line wide just inside each side.
+// First device pixel of each dashed edge, [left, top, right, bottom].
 uniform vec4 u_paper;
 uniform vec3 u_edge_color;
 out vec4 o_color;
-bool on_line(float at, float first, float step) {
-  return step > 0.0 && mod(at - first + 0.5 * u_line, step) < u_line;
+bool on_line(float at, float line) {
+  return at >= line && at < line + u_line;
+}
+// Find the nearest stroke by its centre, then snap its start like the
+// paper. Classify that one stroke so separately rounded major and minor
+// steps can never put a fringe beside a major line.
+int grid_line(float at, float first, vec2 indices, vec2 edges) {
+  if (u_grid.z <= 0.0) return 0;
+  float n = floor((at - 0.5 * u_line - first) / u_grid.z + 0.5);
+  float line = floor(first + n * u_grid.z + 0.5);
+  if (n == indices.x) line = edges.x;
+  if (n == indices.y) line = edges.y;
+  if (!on_line(at, line)) return 0;
+  return mod(n, u_grid.w) == 0.0 ? 2 : 1;
 }
 bool on_dash(float along) {
   return mod(along, u_line * 10.0) < u_line * 6.0;
@@ -313,19 +324,19 @@ bool on_dash(float along) {
 void main() {
   vec2 p = vec2(gl_FragCoord.x, u_size.y - gl_FragCoord.y);
   vec3 color = u_background;
-  if (on_line(p.x, u_minor.x, u_minor.z) || on_line(p.y, u_minor.y, u_minor.w)) color = u_minor_color;
-  if (on_line(p.x, u_major.x, u_major.z) || on_line(p.y, u_major.y, u_major.w)) color = u_major_color;
+  int grid = max(grid_line(p.x, u_grid.x, u_edge_lines.xz, u_paper.xz),
+                 grid_line(p.y, u_grid.y, u_edge_lines.yw, u_paper.yw));
+  if (grid == 1) color = u_minor_color;
+  if (grid == 2) color = u_major_color;
   float l = u_paper.x;
   float t = u_paper.y;
   float r = u_paper.z;
   float b = u_paper.w;
-  // Pixel centres sit at half pixels: each side takes the u_line rows or
-  // columns that begin on its edge and run inwards, so the line is u_line
-  // wide, one CSS pixel, not a pixel either side of the edge.
-  bool across = p.x >= l && p.x < r;
-  bool down = p.y >= t && p.y < b;
-  bool top_or_bottom = (p.y >= t && p.y < t + u_line) || (p.y >= b - u_line && p.y < b);
-  bool left_or_right = (p.x >= l && p.x < l + u_line) || (p.x >= r - u_line && p.x < r);
+  // Include the full stroke at the far end of each side.
+  bool across = p.x >= l && p.x < r + u_line;
+  bool down = p.y >= t && p.y < b + u_line;
+  bool top_or_bottom = on_line(p.y, t) || on_line(p.y, b);
+  bool left_or_right = on_line(p.x, l) || on_line(p.x, r);
   bool edge = (across && top_or_bottom && on_dash(p.x - l)) || (down && left_or_right && on_dash(p.y - t));
   if (edge) color = u_edge_color;
   o_color = vec4(color, 1.0);
@@ -581,8 +592,8 @@ impl Viewer {
                 "u_rect",
                 "u_size",
                 "u_background",
-                "u_minor",
-                "u_major",
+                "u_grid",
+                "u_edge_lines",
                 "u_line",
                 "u_minor_color",
                 "u_major_color",
@@ -2023,41 +2034,39 @@ impl Viewer {
         // device pixels.
         gl.uniform1f(p.at("u_line"), ratio.max(1.0).round() as f32);
         let pixels = scale * ratio;
-        let lines = |step: f64| -> [f32; 4] {
-            [
-                first_line(left, step, pixels, false) as f32,
-                first_line(top, step, pixels, true) as f32,
-                (step * pixels) as f32,
-                (step * pixels) as f32,
-            ]
-        };
         let shown = if self.grid {
             grid(sheet.millimetres_per_unit, scale)
         } else {
             None
         };
-        let none = [0.0f32; 4];
-        let (minor, major) = shown.map_or((none, none), |g| {
-            (
-                if g.minor_shown { lines(g.minor) } else { none },
-                lines(g.major),
-            )
-        });
-        gl.uniform4f(p.at("u_minor"), minor[0], minor[1], minor[2], minor[3]);
-        gl.uniform4f(p.at("u_major"), major[0], major[1], major[2], major[3]);
+        if let Some(g) = shown {
+            let step = if g.minor_shown { g.minor } else { g.major };
+            let x = first_line(left, g.major, pixels, false);
+            let y = first_line(top, g.major, pixels, true);
+            let spacing = step * pixels;
+            gl.uniform4f(
+                p.at("u_grid"),
+                x as f32,
+                y as f32,
+                spacing as f32,
+                (g.major / step).round() as f32,
+            );
+            gl.uniform4f(
+                p.at("u_edge_lines"),
+                edge_line(paper[0], x, spacing),
+                edge_line(paper[1], y, spacing),
+                edge_line(paper[2], x, spacing),
+                edge_line(paper[3], y, spacing),
+            );
+        } else {
+            gl.uniform4f(p.at("u_grid"), 0.0, 0.0, 0.0, 0.0);
+        }
         let [r, g, b] = GRID_MINOR;
         gl.uniform3f(p.at("u_minor_color"), r, g, b);
         let [r, g, b] = GRID_MAJOR;
         gl.uniform3f(p.at("u_major_color"), r, g, b);
-        // Rounded to the pixel, so the edge is crisp.
-        let at = |v: f64| v.round() as f32;
-        gl.uniform4f(
-            p.at("u_paper"),
-            at(paper[0]),
-            at(paper[1]),
-            at(paper[2]),
-            at(paper[3]),
-        );
+        let [l, t, r, b] = paper.map(edge_pixel);
+        gl.uniform4f(p.at("u_paper"), l, t, r, b);
         let [r, g, b] = PAPER_EDGE;
         gl.uniform3f(p.at("u_edge_color"), r, g, b);
         gl.draw_arrays(Gl::TRIANGLE_STRIP, 0, 4);
