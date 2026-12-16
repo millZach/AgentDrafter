@@ -1895,6 +1895,10 @@ const checks = {
           return { rows, columns, top: isEdge(22, 20), left: isEdge(20, 22) };
         });
         assert(edge.rows === 1 && edge.columns === 1 && edge.top && edge.left, `the paper's edge is one pixel wide, on the paper's edge: ${JSON.stringify(edge)}`);
+        // A standalone sheet also gets its layer colours from query layers.
+        await bare.page.selectOption('select[data-layer]', 'green');
+        const green = await bare.page.locator('.layerbox .sw').evaluate((el) => getComputedStyle(el).backgroundColor);
+        assert(green === 'rgb(58, 255, 58)', `the standalone sheet's green layer shows green: ${green}`);
         assert(bare.problems.length === 0, bare.problems.join('; '));
         await bare.page.close();
         await page.keyboard.press('F3');
@@ -4210,10 +4214,11 @@ const checks = {
     cpSync(join(root, 'examples', 'panel-set'), join(folder, 'panel-set'), { recursive: true, filter: (path) => !path.includes(join('panel-set', 'dwg')) });
     const panel = agentIn(folder, 'build', 'panel-set');
     assert(panel.ok, `the panel set builds: ${JSON.stringify(panel.error)}`);
-    // A circle of the sheet's own, for its radius and diameter.
+    // A red circle on a green layer, for the two swatches and its radius and diameter.
     const added = sendChange(folder, {
       operations: [
-        { op: 'add_circle', sheet: 'DP-LD-101', center: [13, 3.6, 0], radius: 0.25, layer: 'notes', id: 'washer' },
+        { op: 'change_layer', sheet: 'DP-LD-101', name: 'wire', set: { color: 3 } },
+        { op: 'add_circle', sheet: 'DP-LD-101', center: [13, 3.6, 0], radius: 0.25, layer: 'wire', color: 1, id: 'washer' },
         // A second, far from it, clear of its card, which shows the radius the first comes to.
         { op: 'add_circle', sheet: 'DP-LD-101', center: [4.5, 3.4, 0], radius: 0.3, layer: 'notes', id: 'washer2' },
       ],
@@ -4379,6 +4384,7 @@ const checks = {
         // Esc puts it back and lands nothing.
         let before = journal().length;
         const rowsBefore = rows();
+        const initialTemplate = template();
         await page.fill('.qp [data-prop="contents"]', '999');
         await page.keyboard.press('Escape');
         assert((await valueOf(page, 'contents')) === '101+', 'Esc puts the value back');
@@ -4392,7 +4398,7 @@ const checks = {
         let { entry, op } = await landed(page, before, 'Contents, in the panel');
         assert(op.op === 'change' && JSON.stringify(op.set) === '{"contents":"101A+"}', `change sets the contents: ${JSON.stringify(op)}`);
         assert(JSON.stringify(entry.landed_on) === '["DP-LD-101"]', `a row value lands on its sheet alone: ${entry.landed_on}`);
-        assert(rows().includes('WIRE_1: 101A+') && template() === readFileSync(join(root, 'examples', 'demo-plant', 'templates', 'loop-2-wire.yaml'), 'utf8'), 'the row value is set, the template untouched');
+        assert(rows().includes('WIRE_1: 101A+') && template() === initialTemplate, 'the row value is set, the template untouched');
         await waitValue(page, 'contents', '101A+');
         seen.laptop.contents = entry.entry;
 
@@ -4419,9 +4425,24 @@ const checks = {
         );
         seen.laptop.attribute = entry.entry;
 
-        // The circle: its radius, then its diameter, which sends its radius.
+        // The Layer box follows the layer. Quick properties keep the circle's own red.
         const washer = await placeOf(page, "(o) => o.id === 'DP-LD-101/washer'");
         await select(page, washer, false);
+        // The renderer reports the drawn colour after the selection changes.
+        const redOn = (layerColor) => page.waitForFunction(
+          (expected) => document.querySelector('.qp .sw')?.style.backgroundColor === 'rgb(255, 74, 74)' &&
+            document.querySelector('.layerbox .sw')?.style.backgroundColor === expected,
+          layerColor,
+        );
+        await redOn('rgb(58, 255, 58)'); // wire, ACI 3
+        before = journal().length;
+        await page.selectOption('select[data-layer]', 'border');
+        ({ op } = await landed(page, before, 'Move the red circle to border'));
+        assert(same(op, { op: 'change', target: { id: 'DP-LD-101/washer' }, set: { layer: 'border' } }), `only the layer changes: ${JSON.stringify(op)}`);
+        await waitValue(page, 'layer', 'border');
+        await redOn('rgb(255, 255, 255)'); // border, ACI 7
+
+        // The circle: its radius, then its diameter, which sends its radius.
         assert((await valueOf(page, 'radius')) === '0.2500' && (await valueOf(page, 'diameter')) === '0.5000', 'the radius and the diameter show');
         before = journal().length;
         await page.fill('.qp [data-prop="radius"]', '0.4');

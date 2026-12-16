@@ -829,6 +829,30 @@ export interface LayerEntry {
   frozen?: boolean;
 }
 
+/** Look up the name shown in the Layer box, preferring the sheet's exact spelling. */
+export function layerOf(
+  layers: readonly LayerEntry[] | null | undefined,
+  name: string | null | undefined,
+): LayerEntry | undefined {
+  if (!layers || name == null) return undefined;
+  const exact = layers.find((layer) => layer.name === name);
+  if (exact) return exact;
+  const upper = name.toUpperCase();
+  return layers.find((layer) => layer.name.toUpperCase() === upper);
+}
+
+/** The selected object's drawn colour stands in only while its layer is unknown. */
+export function layerSwatchColor(
+  layers: readonly LayerEntry[],
+  current: string,
+  showing: { name: string; color: string } | null,
+  swatch: (layer: LayerEntry | undefined) => string,
+): string {
+  const entry = layerOf(layers, showing ? showing.name : current);
+  if (entry) return swatch(entry);
+  return showing ? showing.color || 'transparent' : swatch(undefined);
+}
+
 /** A layer's colour index, for the swatch and the rubber band; 7 for any colour that is not an index. */
 export function colorIndex(color: number | string | undefined): number {
   return typeof color === 'number' && color >= 1 && color <= 255 ? color : 7;
