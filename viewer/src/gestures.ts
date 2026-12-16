@@ -189,6 +189,13 @@ export function attachGestures(element: HTMLElement, surface: Surface, glide: Gl
     const p = local(e);
     pointers.set(e.pointerId, p);
     if (pointers.size === 1 && !panning && !multi) {
+      // The finger may have rested long enough before this move, even if
+      // the timer has yet to fire. Start the hold where the finger was.
+      if (!holding && mayHold && surface.held && still && !beforeHold(e)) {
+        stopHold();
+        holding = true;
+        surface.held(current ?? still.p);
+      }
       current = p;
       // A finger that moves on past a tremor rests anew where it is.
       if (still && distance(p, still.p) > STILL) {
