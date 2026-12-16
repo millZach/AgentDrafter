@@ -13,6 +13,8 @@ import {
   newest,
   notIssued,
   recordedEntries,
+  replyEntry,
+  resetOwnChanges,
   sheetsTouched,
   staleDrawings,
   since,
@@ -160,6 +162,43 @@ test('a journal cut back, or whose entries seen were taken away or rewritten, is
   assert.equal(journalReplaced(seen, only([2, 3, 4, 5, 6])), true, 'the first entry taken away: the newest is still 6');
   const rewritten = { ...report, entries: report.entries.map((e) => (e.entry === 3 ? { ...e, at: '2026-11-12T08:00:00Z' } : e)) };
   assert.equal(journalReplaced(seen, rewritten), true, 'an entry of a number seen rewritten');
+});
+
+const rolledBack: JournalReport = {
+  set: 'demo-plant',
+  message: '',
+  entries: [{ entry: 1, kind: 'change_set', at: '2026-11-11T20:05:29Z' }],
+  can_undo: [1],
+};
+
+test('a rollback forgets the latest change, the revision and which entries already drew their sheets', () => {
+  const ownEntries = new Set([1, 2]);
+  const journalDrew = new Set([3]);
+  let ownLatest: number | null = 2;
+  let ownRev: { entry: number } | null = { entry: 2 };
+  resetOwnChanges(ownEntries, journalDrew, (n) => (ownLatest = n), (rev) => (ownRev = rev));
+  assert.equal(ownLatest, null);
+  assert.equal(ownRev, null);
+  assert.equal(lastUndoable(rolledBack, ownLatest), 1);
+  assert.equal(ownEntries.size, 0);
+
+  const reused: JournalReport = {
+    ...rolledBack,
+    entries: [...rolledBack.entries, { entry: 2, kind: 'change_set', at: '2026-11-11T20:10:00Z', landed_on: ['DP-LD-101'] }],
+    can_undo: [1, 2],
+  };
+  const theirs = since(reused, newest(rolledBack)).filter((e) => !ownEntries.has(e.entry));
+  assert.deepEqual(theirs.flatMap((e) => sheetsTouched(e, reused)), ['DP-LD-101'], 'another client reused entry 2');
+  assert.equal(journalDrew.has(3), false, 'our next reply can redraw a new entry 3');
+});
+
+test('a reply ahead of the first snapshot counts, but a reply from a replaced journal has no entry to remember', () => {
+  const ownLatest = replyEntry(2, 0, 0);
+  assert.equal(lastUndoable(null, ownLatest), 2);
+  assert.equal(lastUndoable(rolledBack, ownLatest), 2, 'the first snapshot can lag behind the reply');
+  assert.equal(lastUndoable(report, ownLatest), 6, 'the journal has caught up');
+  assert.equal(replyEntry(2, 0, 1), undefined, 'the late reply cannot claim entry 2');
+  assert.equal(replyEntry(2, 1, 1), 2, 'a new send can claim entry 2');
 });
 
 test('a change set\'s marks pulse three times as it lands, then hold', () => {
