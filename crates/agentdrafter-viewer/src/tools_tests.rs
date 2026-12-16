@@ -283,6 +283,74 @@ fn rectangle_is_one_closed_polyline() {
 }
 
 #[test]
+fn rectangle_keeps_the_corners_as_taken_when_a_snapped_object_moves() {
+    use agentdrafter_core::{DisplaySnap, Point3};
+
+    let endpoint = |object, at| DisplaySnap {
+        snap: SnapKind::Endpoint,
+        object,
+        which: Some("from".to_owned()),
+        with: None,
+        at,
+    };
+    for (z, height) in [(0.0, json!(0)), (5.0, json!(5.0))] {
+        let mut sheet = context();
+        sheet.objects = ["A", "B"]
+            .map(|id| ObjectInfo {
+                id: Some(format!("DP-LD-101/{id}")),
+                kind: "line".to_owned(),
+                ..ObjectInfo::default()
+            })
+            .into();
+        sheet.snaps = vec![
+            endpoint(0, Point3::new(0.0, 0.0, z)),
+            endpoint(1, Point3::new(2.0, 2.0, 3.0)),
+        ];
+        let mut t = Tools::default();
+        t.load(sheet.clone());
+        t.start(ToolKind::Rectangle, &[]);
+        let first = t.point(Taken {
+            z,
+            ..snapped(0.0, 0.0, SnapKind::Endpoint, 0, Some("from"))
+        });
+        assert_eq!(
+            first.log,
+            ["RECTANG first corner Endpoint of A, 0.0000, 0.0000"]
+        );
+
+        // A moves before the second corner. The redraw may arrive before or after it.
+        sheet.snaps[0].at = Point3::new(1.0, 1.0, z);
+        for reload in [false, true] {
+            let mut t = t.clone();
+            if reload {
+                t.load(sheet.clone());
+            }
+            assert_eq!(t.state(false).points, [[0.0, 0.0]]);
+            let typed = t.clone().input("2,2", None);
+            let on_b = t.point(Taken {
+                z: 3.0,
+                ..snapped(2.0, 2.0, SnapKind::Endpoint, 1, Some("from"))
+            });
+            for outcome in [typed, on_b] {
+                let op = &operations(&outcome)[0];
+                assert_eq!(op["op"], "add_polyline");
+                assert_eq!(op["closed"], true);
+                assert_eq!(
+                    op["points"],
+                    json!([
+                        [0.0, 0.0, height],
+                        [2.0, 0.0, height],
+                        [2.0, 2.0, height],
+                        [0.0, 2.0, height]
+                    ]),
+                    "z={z}, reload={reload}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn text_is_one_add_text_per_line_at_its_height() {
     let mut t = tools();
     t.input("dt", None);
