@@ -314,23 +314,128 @@ pub fn stencil_fan(outline: &[[f64; 2]], device: &dyn Fn(f64, f64) -> (f64, f64)
     points
 }
 
+/// Liang-Barsky clipping in device pixels. Keep the entry parameter so
+/// the pattern can skip the invisible part of the line in one step.
+fn clip_line(line: Segment, bounds: [f64; 4]) -> Option<(Segment, f64)> {
+    let [x0, y0, x1, y1] = line;
+    let [l, t, r, b] = bounds;
+    let delta = [x1 - x0, y1 - y0];
+    if !delta.into_iter().chain(bounds).all(f64::is_finite) || l > r || t > b {
+        return None;
+    }
+    let (mut start, mut end) = ([x0, y0], [x1, y1]);
+    let (mut enter, mut exit) = (0.0_f64, 1.0_f64);
+    for (axis, min, max) in [(0, l, r), (1, t, b)] {
+        let d = delta[axis];
+        if d == 0.0 {
+            if !(min..=max).contains(&line[axis]) {
+                return None;
+            }
+            continue;
+        }
+        let (near, far) = if d > 0.0 { (min, max) } else { (max, min) };
+        let lo = (near - line[axis]) / d;
+        let hi = (far - line[axis]) / d;
+        if lo >= exit || hi <= enter {
+            return None;
+        }
+        // Pin one coordinate to the cutting edge. Measure from the nearer
+        // endpoint so a distant base cannot swallow the other coordinate.
+        let at = |edge: f64, u: f64| {
+            let mut point = if u <= 0.5 {
+                [x0 + u * delta[0], y0 + u * delta[1]]
+            } else {
+                let v = (edge - line[axis + 2]) / d;
+                [x1 + v * delta[0], y1 + v * delta[1]]
+            };
+            point[axis] = edge;
+            point
+        };
+        if lo > enter {
+            enter = lo;
+            start = at(near, lo);
+        }
+        if hi < exit {
+            exit = hi;
+            end = at(far, hi);
+        }
+    }
+    let visible = [
+        start[0].clamp(l, r),
+        start[1].clamp(t, b),
+        end[0].clamp(l, r),
+        end[1].clamp(t, b),
+    ];
+    Some((visible, enter))
+}
+
+pub(crate) const UNBOUNDED: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
+
 /// `line`, device pixels, cut into dashes `dash` long with gaps of `gap`.
 pub fn dashed(line: Segment, dash: f64, gap: f64) -> Vec<Segment> {
-    let [x0, y0, x1, y1] = line;
-    let length = (x1 - x0).hypot(y1 - y0);
-    if length <= dash || dash <= 0.0 {
-        return vec![line];
-    }
-    let at = |d: f64| (x0 + (x1 - x0) * d / length, y0 + (y1 - y0) * d / length);
+    dashed_in(line, dash, gap, UNBOUNDED)
+}
+
+/// Only the dashes inside `[left, top, right, bottom]`, still measured
+/// from the original start of the line.
+pub fn dashed_in(line: Segment, dash: f64, gap: f64, bounds: [f64; 4]) -> Vec<Segment> {
     let mut dashes = Vec::new();
-    let mut t = 0.0;
-    while t < length {
-        let (ax, ay) = at(t);
-        let (bx, by) = at((t + dash).min(length));
-        dashes.push([ax, ay, bx, by]);
-        t += dash + gap;
-    }
+    dash_into(&mut dashes, line, dash, gap, bounds, 0.0);
     dashes
+}
+
+/// Append to a run whose pen is `phase` pixels into the pattern at
+/// `line`'s start, without allocating a separate vector for each segment.
+pub(crate) fn dash_into(
+    out: &mut Vec<Segment>,
+    line: Segment,
+    dash: f64,
+    gap: f64,
+    bounds: [f64; 4],
+    mut phase: f64,
+) {
+    let Some((visible, enter)) = clip_line(line, bounds) else {
+        return;
+    };
+    let [x0, y0, x1, y1] = visible;
+    let length = (x1 - x0).hypot(y1 - y0);
+    if length == 0.0 || !length.is_finite() {
+        return;
+    }
+    let period = dash + gap;
+    // An unresolvably small period must not stall the pen or exhaust
+    // memory. Apply the outline budget to the visible part alone.
+    if dash <= 0.0 || gap <= 0.0 || !period.is_finite() || length / period > MOST_SEGMENTS as f64 {
+        out.push(visible);
+        return;
+    }
+    if enter > 0.0 {
+        let [ax, ay, bx, by] = line;
+        let skipped = enter * (bx - ax).hypot(by - ay);
+        phase = if skipped.is_finite() {
+            (phase + skipped.rem_euclid(period)).rem_euclid(period)
+        } else {
+            0.0
+        };
+    }
+    if length <= dash - phase {
+        out.push(visible);
+        return;
+    }
+    // A negative start means the first dash straddles the edge. All
+    // interpolation is local, even when the base is far off screen.
+    let at = |s: f64| (x0 + (x1 - x0) * s / length, y0 + (y1 - y0) * s / length);
+    let mut s = if phase < dash { -phase } else { period - phase };
+    while s < length {
+        let (ax, ay) = at(s.max(0.0));
+        let (bx, by) = if s + dash >= length {
+            (x1, y1)
+        } else {
+            at(s + dash)
+        };
+        out.push([ax, ay, bx, by]);
+        s += period;
+    }
 }
 
 /// The four sides of the box `[left, top, right, bottom]`, device pixels.

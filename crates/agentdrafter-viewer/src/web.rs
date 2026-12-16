@@ -1684,9 +1684,10 @@ impl Viewer {
         // proposal's colour, as a proposal's ghost is; and the copy that
         // follows the cursor dashed pale blue, as Move's ghost, while the
         // objects themselves stay where they are.
+        let canvas_bounds = dash_bounds(size, 1.4 * ratio);
         let dashed = |runs: Vec<Vec<Segment>>| -> Vec<Segment> {
             runs.iter()
-                .flat_map(|run| ghosts::dash_run(run, 6.0 * ratio, 4.0 * ratio))
+                .flat_map(|run| ghosts::dash_run_in(run, 6.0 * ratio, 4.0 * ratio, canvas_bounds))
                 .collect()
         };
         if let Some((picked, offsets)) = &band.placed {
@@ -1719,19 +1720,11 @@ impl Viewer {
         let lines: Vec<Segment> = band.lines.iter().copied().map(seg).collect();
         self.lines(&lines, (1.5 * ratio).max(1.0), self.layer_color, size);
         let dash = 5.0 * ratio;
-        let mut dashes: Vec<Segment> = Vec::new();
-        for guide in &band.guides {
-            let [x0, y0, x1, y1] = seg(*guide);
-            let length = (x1 - x0).hypot(y1 - y0);
-            let at = |d: f64| (x0 + (x1 - x0) * d / length, y0 + (y1 - y0) * d / length);
-            let mut t = 0.0;
-            while t < length {
-                let (ax, ay) = at(t);
-                let (bx, by) = at((t + dash).min(length));
-                dashes.push([ax, ay, bx, by]);
-                t += dash * 1.8;
-            }
-        }
+        let dashes: Vec<Segment> = band
+            .guides
+            .iter()
+            .flat_map(|guide| preview::dashed_in(seg(*guide), dash, 0.8 * dash, canvas_bounds))
+            .collect();
         self.lines(&dashes, ratio.max(1.0), GUIDE, size);
         let half = 2.0 * ratio;
         for p in &band.points {
@@ -1827,6 +1820,7 @@ impl Viewer {
         }
         apply_clip(None);
         // A dashed box round each object it adds or changes.
+        let canvas_bounds = dash_bounds(size, ratio);
         let dash = 4.0 * ratio;
         for (added, bounds) in p.marked_objects(&sheet.list) {
             let [r, g, b, _] = if added {
@@ -1836,14 +1830,14 @@ impl Viewer {
             };
             let lines: Vec<Segment> = preview::sides(corners(bounds, 4.0 * ratio))
                 .into_iter()
-                .flat_map(|side| preview::dashed(side, dash, 0.75 * dash))
+                .flat_map(|side| preview::dashed_in(side, dash, 0.75 * dash, canvas_bounds))
                 .collect();
             self.lines(&lines, ratio.max(1.0), [r, g, b, 0.75], size);
         }
         let guides: Vec<Segment> = p
             .moves
             .iter()
-            .flat_map(|m| preview::dashed(seg(*m), 3.0 * ratio, 4.0 * ratio))
+            .flat_map(|m| preview::dashed_in(seg(*m), 3.0 * ratio, 4.0 * ratio, canvas_bounds))
             .collect();
         self.lines(&guides, ratio.max(1.0), preview::OLD_PLACE, size);
         // A cloud round each check it would fail.
@@ -1883,6 +1877,7 @@ impl Viewer {
         };
         let per_mm = pixels / sheet.millimetres_per_unit.max(f64::MIN_POSITIVE);
         let (name, layout) = &self.shown;
+        let canvas_bounds = dash_bounds(size, ratio);
         for ghost in self.ghosts.iter().filter(|g| g.on(name, layout.as_deref())) {
             let fade = if ghost.refused {
                 ghosts::REFUSED_ALPHA
@@ -1907,7 +1902,12 @@ impl Viewer {
                 if run.fill {
                     self.lines(&lines, ratio.max(1.0), color, size);
                 } else {
-                    let dashed = ghosts::dash_run(&lines, 7.0 * ratio, 4.0 * ratio);
+                    let dashed = ghosts::dash_run_in(
+                        &lines,
+                        7.0 * ratio,
+                        4.0 * ratio,
+                        dash_bounds(size, width),
+                    );
                     self.lines(&dashed, width, color, size);
                 }
             }
@@ -1920,7 +1920,7 @@ impl Viewer {
                 .iter()
                 .chain(&ghost.struck)
                 .flat_map(|b| preview::sides(corners(*b, 4.0 * ratio)))
-                .flat_map(|side| preview::dashed(side, dash, 0.75 * dash))
+                .flat_map(|side| preview::dashed_in(side, dash, 0.75 * dash, canvas_bounds))
                 .collect();
             self.lines(&boxes, ratio.max(1.0), dim, size);
             let strikes: Vec<Segment> = ghost
@@ -1932,7 +1932,7 @@ impl Viewer {
             let guides: Vec<Segment> = ghost
                 .moves
                 .iter()
-                .flat_map(|m| preview::dashed(seg(*m), 3.0 * ratio, 4.0 * ratio))
+                .flat_map(|m| preview::dashed_in(seg(*m), 3.0 * ratio, 4.0 * ratio, canvas_bounds))
                 .collect();
             self.lines(&guides, ratio.max(1.0), dim, size);
         }
@@ -2299,6 +2299,12 @@ impl Viewer {
             }
         }
     }
+}
+
+/// Leave room for a square-ended stroke to reach over the canvas edge.
+fn dash_bounds(size: (f32, f32), width: f64) -> [f64; 4] {
+    let pad = width.max(1.0);
+    [-pad, -pad, f64::from(size.0) + pad, f64::from(size.1) + pad]
 }
 
 /// A reply to the page, as JSON.

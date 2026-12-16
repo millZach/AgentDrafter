@@ -149,6 +149,28 @@ fn a_run_is_dashed_along_its_lines_and_a_short_one_drawn_whole() {
 }
 
 #[test]
+fn a_clipped_run_carries_the_pattern_over_hidden_lines_and_round_corners() {
+    let run = [
+        [-1e12, 2.0, -2.0, 2.0],
+        [-2.0, 2.0, 10.0, 2.0],
+        [10.0, 2.0, 10.0, 1e12],
+        [0.0, 8.0, 3.0, 8.0],
+    ];
+    // At x = 0 the pen has travelled 10^12 pixels, just starting a gap.
+    // The dash at x = 8 turns the corner. The detached line starts afresh.
+    assert_eq!(
+        dash_run_in(&run, 4.0, 2.0, [0.0, 0.0, 10.0, 10.0]),
+        [
+            [2.0, 2.0, 6.0, 2.0],
+            [8.0, 2.0, 10.0, 2.0],
+            [10.0, 2.0, 10.0, 4.0],
+            [10.0, 6.0, 10.0, 10.0],
+            [0.0, 8.0, 3.0, 8.0],
+        ]
+    );
+}
+
+#[test]
 fn a_run_is_dashed_at_a_fractional_pixel_ratio_and_always_ends() {
     // At 110%, as a Windows laptop shows, a pen of 7 by 4 CSS pixels is
     // 7.7 by 4.4 device pixels, which rounding made the old loop stop on.
