@@ -54,7 +54,8 @@
 //            and by touch: each sends one change set through `change`,
 //            which lands in the journal and builds the
 //            sheet's DWG again; the template warning's Cancel and Change
-//            all; and Undo last of a drafter's edit.
+//            all; Undo last of a drafter's edit; and Line finished before
+//            the new sheet's layers arrive, with and without the kept layer.
 // - copy:    the Copy tool (#66), at laptop and phone sizes: copies placed
 //            by a typed displacement, a length and a click, dashed and
 //            tagged, taken back by Ctrl+Z, U and Undo; Enter landing them
@@ -2572,6 +2573,58 @@ const checks = {
         entry = await landed(page, before, 'Erase, by touch');
         assert(JSON.stringify(entry.change_set.operations) === JSON.stringify([{ op: 'delete', target: { id: lineId } }]), `Erase by touch: ${JSON.stringify(entry.change_set.operations)}`);
         seen.phone.erase = entry.entry;
+        assert(problems.length === 0, problems.join('; '));
+        await context.close();
+      }
+      // Only DP-LD-103 uses the three-wire template. Keep wire for the set
+      // and finish a line on each kind of sheet before its layers arrive.
+      {
+        const renamed = sendChange(folder, {
+          operations: [{ op: 'rename_layer', template: 'templates/loop-3-wire.yaml', name: 'wire', to: 'rtd-wire' }],
+        });
+        assert(renamed.ok, `rename wire on DP-LD-103: ${JSON.stringify(renamed.error)}`);
+        const context = await b.newContext(LAPTOP);
+        const { page, problems } = await open(context, `${server.base}/?source=demo-plant&sheet=DP-LD-101`, 'DP-LD-101');
+        await live(page);
+        await page.selectOption('select[data-layer]', 'wire');
+        const events = [];
+        const isLayers = (r) => r.url().endsWith('/commands/query') && r.postDataJSON().query.kind === 'layers';
+        page.on('response', (r) => {
+          if (isLayers(r.request())) events.push(r.request().postDataJSON().sheet);
+        });
+        page.on('request', (r) => {
+          if (r.url().endsWith('/commands/change')) events.push('change');
+        });
+        for (const [sheet, layer] of [['DP-LD-103', '0'], ['DP-LD-102', 'wire']]) {
+          const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('agentdrafter-current-layer'))['demo-plant']);
+          assert(kept === 'wire', `wire kept before opening ${sheet}`);
+          const before = journal().length;
+          events.length = 0;
+          const held = Promise.withResolvers();
+          const forSheet = (r) => isLayers(r) && r.postDataJSON().sheet === sheet;
+          await page.route('**/commands/query', async (route) => {
+            if (!forSheet(route.request())) return route.continue();
+            const response = await route.fetch();
+            await held.promise;
+            await route.fulfill({ response });
+          });
+          try {
+            const asked = page.waitForRequest(forSheet);
+            await page.click(`.tab:has-text("${sheet}")`);
+            await asked;
+            await typeIn(page, 'L', '12,3', '13,3');
+            assert((await bar(page)).includes('LINEon wire'), `Line starts on the kept layer on ${sheet}`);
+            await typeIn(page, '');
+            assert(!events.includes('change'), `change must wait for ${sheet}'s layers`);
+          } finally {
+            held.resolve();
+          }
+          const entry = await landed(page, before, 'Line waiting for layers', sheet);
+          assert(events.join() === `${sheet},change`, `one change after ${sheet}'s layer reply: ${events}`);
+          const [op] = entry.change_set.operations;
+          assert(op.op === 'add_line' && op.sheet === sheet && op.layer === layer, `line on ${sheet} on ${layer}: ${JSON.stringify(op)}`);
+          await page.unroute('**/commands/query');
+        }
         assert(problems.length === 0, problems.join('; '));
         await context.close();
       }

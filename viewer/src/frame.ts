@@ -407,6 +407,8 @@ export interface ToolSend {
   what: string;
   sheets: string[];
   template?: TemplateEdit;
+  /** The first layer reply for the sheet where the tool finished. */
+  pendingLayers?: Promise<LayerEntry[]>;
   /** The journal entry seen when confirming a template preview. */
   newestSeen?: number;
 }
@@ -893,6 +895,27 @@ export function layersWhileAsked(
 export function currentLayerOf(kept: string | null, layers: readonly LayerEntry[] | null): string {
   if (layers === null) return kept ?? '0';
   return kept !== null && layers.some((l) => l.name === kept) ? kept : '0';
+}
+
+function addsOnLayer(op: unknown): op is { op: string; layer: string } {
+  return typeof op === 'object' && op !== null &&
+    'op' in op && typeof op.op === 'string' && op.op.startsWith('add_') &&
+    'layer' in op && typeof op.layer === 'string';
+}
+
+/** Only a tool adding objects on a named layer needs the first layer reply. */
+export function hasAddLayer(changeSet: ToolSend['change_set']): boolean {
+  return changeSet.operations.some(addsOnLayer);
+}
+
+/** Resolve each add against the sheet's layers, keeping any guide mark. */
+export function resolveAddLayers(changeSet: ToolSend['change_set'], layers: readonly LayerEntry[]): ToolSend['change_set'] {
+  return {
+    ...changeSet,
+    operations: changeSet.operations.map((op) =>
+      addsOnLayer(op) ? { ...op, layer: currentLayerOf(op.layer, layers) } : op,
+    ),
+  };
 }
 
 /** One of AutoCAD's object snaps, as the core names it. */
