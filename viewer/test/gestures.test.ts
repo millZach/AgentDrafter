@@ -37,7 +37,7 @@ function rig() {
     holdTakenBack: () => said.push(['holdTakenBack']),
   };
   const detach = attachGestures(element as unknown as HTMLElement, surface, new Glide(surface));
-  let now = 1000;
+  let now = 0;
   const fire = (type: string, id: number, x: number, y: number, pointerType = 'touch', after = 8) => {
     now += after;
     listeners.get(type)?.({
@@ -124,16 +124,92 @@ test('a drag that panned is never also a tap, by finger or by mouse', () => {
   }
 });
 
+test('the magnifier follows a held finger even when the move and lift beat the timer', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { said, fire, wait, detach } = rig();
+    // Event times 0, 400 and 425 ms, all delivered together (#169).
+    fire('pointerdown', 1, 100, 100, 'touch', 0);
+    fire('pointermove', 1, 110, 100, 'touch', 400);
+    fire('pointerup', 1, 110, 100, 'touch', 25);
+    wait(HOLD_MS + 50);
+    assert.deepEqual(said, [
+      ['held', [100, 100]],
+      ['holdMoved', [110, 100]],
+      ['holdEnded', [110, 100], true],
+    ]);
+    detach();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a late hold starts at the last tremor, fires only once and can be cancelled', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const { said, fire, wait, detach } = rig();
+    fire('pointerdown', 1, 100, 100, 'touch', 0);
+    fire('pointermove', 1, 101, 100, 'touch', 100);
+    fire('pointermove', 1, 110, 100, 'touch', 300);
+    wait(HOLD_MS + 50); // The original timer would fire while the finger is still down.
+    fire('pointercancel', 1, 110, 100);
+    assert.deepEqual(said, [
+      ['held', [101, 100]],
+      ['holdMoved', [110, 100]],
+      ['holdEnded', [110, 100], false],
+    ]);
+    detach();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a five-pixel move restarts the wait for a hold before the next move', () => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    for (const rest of [330, HOLD_MS, 370]) {
+      const { said, fire, detach } = rig();
+      fire('pointerdown', 1, 100, 100, 'touch', 0);
+      fire('pointermove', 1, 105, 100, 'touch', 50);
+      fire('pointermove', 1, 115, 100, 'touch', rest);
+      fire('pointerup', 1, 115, 100, 'touch', 5);
+      if (rest === 330) {
+        assert.deepEqual(said, [['show']]);
+      } else {
+        assert.deepEqual(said, [
+          ['held', [105, 100]],
+          ['holdMoved', [115, 100]],
+          ['holdEnded', [115, 100], true],
+        ]);
+      }
+      detach();
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a mouse still pans after resting longer than a hold', () => {
+  const { said, fire, detach } = rig();
+  fire('pointerdown', 1, 100, 100, 'mouse', 0);
+  fire('pointermove', 1, 110, 100, 'mouse', 400);
+  fire('pointerup', 1, 110, 100, 'mouse', 25);
+  assert.deepEqual(said, [['show']]);
+  detach();
+});
+
 test('a finger held still, its lift reaching a busy page before the hold was shown, is a hold and a lift', () => {
   mock.timers.enable({ apis: ['setTimeout'] });
   try {
-    const { said, fire, detach, kinds } = rig();
+    const { said, fire, detach } = rig();
     // Down and up handled back to back, their own times 400 ms apart; the
     // hold's timer has not fired.
-    fire('pointerdown', 1, 100, 100);
+    fire('pointerdown', 1, 100, 100, 'touch', 0);
     fire('pointerup', 1, 101, 100, 'touch', 400);
-    assert.deepEqual(kinds(), ['held', 'holdEnded']);
-    assert.deepEqual(said[1], ['holdEnded', [101, 100], true]);
+    assert.deepEqual(said, [
+      ['held', [101, 100]],
+      ['holdEnded', [101, 100], true],
+    ]);
     detach();
     // A quick tap is still a tap.
     const quick = rig();
