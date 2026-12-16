@@ -666,6 +666,58 @@ fn a_group_move_keeps_each_points_height() {
 }
 
 #[test]
+fn move_accepts_a_z_only_displacement_from_a_snapped_base() {
+    // #175: absolute x,y takes the point from Z 5 to Z 0, even at the same x,y.
+    let mut t = tools();
+    let mut base = snapped(10.0, 20.0, SnapKind::Endpoint, 2, Some("objects[3].from"));
+    base.z = 5.0;
+    t.start(ToolKind::Move, &[1, 2]);
+    t.point(base.clone());
+    let outcome = t.input("10,20", None);
+    assert_eq!(t.state(false).tool, None);
+    assert_eq!(t.last_point, Some(([10.0, 20.0], 0.0)));
+    assert_eq!(outcome.sends.len(), 1);
+    let ops = operations(&outcome);
+    assert_eq!(ops.len(), 2);
+    assert_eq!(ops[0]["target"]["id"], "DP-LD-101/title");
+    assert_eq!(ops[1]["target"]["id"], "DP-LD-101/device");
+    for op in &ops {
+        assert_eq!(op["op"], "move");
+        assert_eq!(op["from"], json!([10.0, 20.0, 5.0]));
+        assert_eq!(op["to"], json!([10.0, 20.0, 0]));
+    }
+
+    // A single object keeps its own endpoint as the base.
+    t.start(ToolKind::Move, &[2]);
+    t.point(base);
+    let outcome = t.input("10,20", None);
+    assert_eq!(t.state(false).tool, None);
+    assert_eq!(outcome.sends.len(), 1);
+    assert_eq!(
+        operations(&outcome),
+        [json!({"op": "move", "target": {"id": "DP-LD-101/device"},
+                "from": {"snap": {"id": "DP-LD-101/device", "snap": "endpoint", "which": "objects[3].from"}},
+                "to": [10.0, 20.0, 0]})]
+    );
+}
+
+#[test]
+fn move_waits_at_the_same_point_in_all_three_dimensions() {
+    // #175: a relative point keeps the base's height, as does snapping there again.
+    let mut t = tools();
+    let mut base = snapped(10.0, 20.0, SnapKind::Endpoint, 2, Some("objects[3].from"));
+    base.z = 5.0;
+    t.start(ToolKind::Move, &[1, 2]);
+    t.point(base.clone());
+    assert!(t.input("@0,0", None).sends.is_empty());
+    assert_eq!(t.state(false).tool, Some(ToolKind::Move));
+    assert_eq!(t.base_taken(), Some(&base));
+    assert!(t.point(base.clone()).sends.is_empty());
+    assert_eq!(t.state(false).tool, Some(ToolKind::Move));
+    assert_eq!(t.base_taken(), Some(&base));
+}
+
+#[test]
 fn another_layout_of_the_sheet_drops_the_tool_running_with_nothing_sent() {
     // As another sheet does: its points were taken on another page.
     let on = |layout: &str| Context {

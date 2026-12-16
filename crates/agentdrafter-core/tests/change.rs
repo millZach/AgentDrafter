@@ -373,6 +373,30 @@ fn every_add_operation_adds_its_object_to_one_sheet_in_its_row() {
 }
 
 #[test]
+fn a_move_between_points_that_differ_only_in_z_lowers_the_border() {
+    let set = demo_set("move-z-only");
+    let mut expected = polyline_points(&recorded(&set)["DEMO-001/border"]);
+    for point in &mut expected {
+        point[2] -= 5.0;
+    }
+    // The viewer sends these coordinates for each object in the move (#175).
+    lands(
+        &set,
+        json!({"operations": [{
+            "op": "move", "target": {"id": "DEMO-001/border"},
+            "from": [10, 20, 5], "to": [10, 20, 0]
+        }]}),
+    );
+    let objects = recorded(&set);
+    for sheet in SHEETS {
+        assert_eq!(
+            polyline_points(&objects[&format!("{sheet}/border")]),
+            expected
+        );
+    }
+}
+
+#[test]
 fn change_move_delete_and_set_attribute_edit_the_object_they_name() {
     let set = demo_set("edits");
     lands(
