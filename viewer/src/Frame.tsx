@@ -16,6 +16,8 @@ import {
   escapeEndsFromField,
   fieldKey,
   isUndoKey,
+  layerOf,
+  layerSwatchColor,
   letGoOnOptionPress,
   pastedLines,
   checkAgainOffered,
@@ -122,7 +124,9 @@ export function Ribbon({ folded, toggles, onToggle, onTool, running, layers, cur
   // While an object is selected and no tool runs, the box shows its layer,
   // as the frame did; otherwise the current layer, which it sets.
   const showing = selected && !running ? selected : null;
-  const layer = layers.find((l) => l.name === current);
+  const shown = showing?.name ?? current;
+  const entry = layerOf(layers, shown);
+  const layerName = entry?.name ?? shown;
   return (
     <nav className="ribbon" aria-label="Tools">
       {PANELS.map((panel) => (
@@ -162,24 +166,22 @@ export function Ribbon({ folded, toggles, onToggle, onTool, running, layers, cur
         <div className="row">
           <div className="layerbox">
             <label className="lay" title="The current layer: new objects go on it">
-              <span className="sw" style={{ background: showing ? showing.color || 'transparent' : swatch(layer) }} />
+              <span className="sw" style={{ background: layerSwatchColor(layers, current, showing, swatch) }} />
               {showing && !showing.movable ? (
                 <span className="ln" data-layer>
-                  {showing.name}
+                  {layerName}
                 </span>
               ) : (
                 <select
                   className="ln"
                   data-layer
                   aria-label={showing ? `The layer of ${showing.label ?? 'the selected object'}` : 'The current layer'}
-                  value={showing ? showing.name : current}
+                  value={layerName}
                   onChange={(e) => (showing ? onMoveTo?.(e.currentTarget.value) : onLayer(e.currentTarget.value))}
                   onFocus={() => onLayersOpen?.()}
                 >
-                  {(() => {
-                    const shown = showing ? showing.name : current;
-                    return layers.some((l) => l.name === shown) ? layers : [{ name: shown } as LayerEntry, ...layers];
-                  })().map((l) => (
+                  {!entry && <option value={shown}>{shown}</option>}
+                  {layers.map((l) => (
                     <option key={l.name} value={l.name}>
                       {l.name}
                       {l.locked ? ' (locked)' : ''}

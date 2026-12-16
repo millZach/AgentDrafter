@@ -71,6 +71,7 @@ import {
   currentLayerOf,
   droppedOnLoad,
   hasAddLayer,
+  layerOf,
   layersWhileAsked,
   DEFAULT_RUNNING,
   originWords,
@@ -2861,7 +2862,7 @@ function DrawingWorkspace({
   // when the box is opened, which takes in a layer a change set added. Not
   // after every change set, which would add a request to each one landing.
   const [layersAsked, setLayersAsked] = useState(0);
-  const layerSheet = summary?.entry === null && (summary.template || isDwg) &&
+  const layerSheet = summary?.entry === null &&
     !(isDwg && (readPending || (displaySource === source && damagedOriginal)))
     ? summary.sheet : null;
   const layerKey = layerSheet === null ? '' : `${displaySource}|${upper(layerSheet)}`;
@@ -2872,7 +2873,7 @@ function DrawingWorkspace({
   function queryLayers() {
     return call<{ layers: { sheet: string; layers: LayerEntry[] }[] }>(
       'query',
-      { source: displaySource, ...(isDwg ? {} : { sheet: layerSheet }), query: { kind: 'layers' } },
+      { source: displaySource, ...(!isDwg && summary?.template ? { sheet: layerSheet } : {}), query: { kind: 'layers' } },
       token,
     ).then(
       (r) => r.layers[0]?.layers ?? [],
@@ -2914,7 +2915,7 @@ function DrawingWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layerKey, layerSheet, isDwg, layersAsked, displaySource, token]);
   const currentLayer = currentLayerOf(keptLayer, layers);
-  const layerEntry = layers?.find((l) => l.name === currentLayer);
+  const layerEntry = layerOf(layers, currentLayer);
   const chooseLayer = (name: string) => {
     setKeptLayer(name);
     writeCurrentLayer(keeps, source, name);

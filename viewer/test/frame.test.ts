@@ -39,7 +39,10 @@ import {
   currentLayerOf,
   droppedOnLoad,
   hasAddLayer,
+  layerOf,
+  layerSwatchColor,
   layersWhileAsked,
+  type LayerEntry,
   LAYER_KEY,
   originWords,
   readCurrentLayer,
@@ -398,6 +401,36 @@ test('quick properties say where an object comes from', () => {
   assert.equal(originWords(undefined, null), null);
 });
 
+test('layerOf prefers the exact spelling, then matches without regard to case', () => {
+  const wire = { name: 'wire', color: 3 };
+  const other = { name: 'WIRE', color: 7 };
+  assert.equal(layerOf([other, wire], 'wire'), wire);
+  assert.equal(layerOf([wire], 'WIRE'), wire);
+  assert.equal(layerOf([wire], 'absent'), undefined);
+  assert.equal(layerOf([wire], null), undefined);
+  assert.equal(layerOf([wire], undefined), undefined);
+  assert.equal(layerOf([], 'wire'), undefined);
+  assert.equal(layerOf(null, 'wire'), undefined);
+  assert.equal(layerOf(undefined, 'wire'), undefined);
+});
+
+test('the Layer box shows the current or selected layer’s colour even when the object draws in its own', () => {
+  const wire = { name: 'wire', color: 3 };
+  const border = { name: 'border', color: 7 };
+  const layers = [wire, border];
+  const red = { name: 'wire', color: '#ff6b6b' };
+  const swatch = (layer: LayerEntry | undefined) => layer ? `colour ${layer.color}` : 'default';
+  assert.equal(layerSwatchColor(layers, 'wire', null, swatch), swatch(wire));
+  assert.equal(layerSwatchColor(layers, 'border', red, swatch), swatch(wire));
+  assert.equal(layerSwatchColor(layers, 'wire', { ...red, name: 'border' }, swatch), swatch(border));
+  assert.equal(layerSwatchColor(layers, 'border', { ...red, name: 'WIRE' }, swatch), swatch(wire));
+  // Until the layer is known, use the drawn colour or the current layer's default.
+  assert.equal(layerSwatchColor([border], 'border', red, swatch), red.color);
+  assert.equal(layerSwatchColor([], 'wire', red, swatch), red.color);
+  assert.equal(layerSwatchColor([], 'wire', { ...red, color: '' }, swatch), 'transparent');
+  assert.equal(layerSwatchColor([], 'wire', null, swatch), swatch(undefined));
+});
+
 test('the current layer is kept for each set, and is layer 0 where the sheet has not got it', () => {
   const kept = new Map<string, string>();
   const keeps = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
@@ -412,6 +445,7 @@ test('the current layer is kept for each set, and is layer 0 where the sheet has
     { name: 'wire', color: 7 },
   ];
   assert.equal(currentLayerOf('wire', layers), 'wire');
+  assert.equal(currentLayerOf('WIRE', layers), '0');
   assert.equal(currentLayerOf('notes', layers), '0');
   assert.equal(currentLayerOf(null, layers), '0');
   // While the layers are still coming, the prompt uses the one kept.
