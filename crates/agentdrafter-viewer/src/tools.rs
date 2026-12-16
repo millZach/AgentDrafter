@@ -15,9 +15,9 @@
 //! closed `add_polyline`, `add_text`, `move`, `copy`, `array`, `delete`), which the page
 //! sends through `change`: what the edit means is the core's, not this
 //! module's (ADR-0007). Each point taken on a snap goes as a snapped point,
-//! so the core works out the exact place; a point on a row's own object, in
-//! an edit to a template's object, goes as its coordinates instead, since a
-//! template's object is drawn through the same point on every sheet.
+//! so the core works out the exact place. In an edit to a template's object,
+//! a snap that can differ between sheets goes as the coordinates taken on
+//! the open sheet.
 //!
 //! New objects go on the current layer. An edit to an object that comes
 //! from a template says so while the tool runs, and the change set it gives
@@ -233,6 +233,21 @@ impl ObjectInfo {
             through_viewport: false,
             bounds: None,
             path: None,
+        }
+    }
+
+    /// Can a template edit rely on this snap being the same on every sheet?
+    /// Text and attribute nodes depend on the measured string. Treat table
+    /// grids and multileader content and landings conservatively too.
+    fn shared_snap(&self, s: &SnapRef) -> bool {
+        if self.from_template != Some(true) {
+            return false;
+        }
+        match self.kind.as_str() {
+            "text" | "insert" => s.snap != SnapKind::Node,
+            "table" => s.snap == SnapKind::Insertion,
+            "mleader" => s.snap != SnapKind::Insertion && s.which.as_deref() != Some("landing"),
+            _ => true,
         }
     }
 
@@ -2349,9 +2364,8 @@ impl Tools {
     }
 
     /// A point as an operation takes it: a snapped point where the snap
-    /// names one the core can find, else its coordinates. In an edit to a
-    /// template's object, a snap on a row's own object goes as coordinates:
-    /// a template's object is drawn through the same point on every sheet.
+    /// names one the core can find on every sheet the edit reaches, else
+    /// the coordinates taken on this sheet.
     fn point_value(&self, t: &Taken, template_edit: bool) -> Value {
         if let Some(s) = &t.snap {
             if let Some(v) = self.snapped(s, template_edit) {
@@ -2367,7 +2381,7 @@ impl Tools {
         }
         let object = |place: usize| -> Option<&ObjectInfo> {
             let o = self.context.objects.get(place)?;
-            (!template_edit || o.from_template == Some(true)).then_some(o)
+            (!template_edit || o.shared_snap(s)).then_some(o)
         };
         let mut snap = json!({"id": object(s.object)?.id.as_ref()?, "snap": s.snap});
         if let Some(which) = &s.which {
