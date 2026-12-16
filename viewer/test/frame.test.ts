@@ -38,10 +38,12 @@ import {
   colorIndex,
   currentLayerOf,
   droppedOnLoad,
+  hasAddLayer,
   layersWhileAsked,
   LAYER_KEY,
   originWords,
   readCurrentLayer,
+  resolveAddLayers,
   checkAgainOffered,
   changeInputFor,
   previewButton,
@@ -412,7 +414,7 @@ test('the current layer is kept for each set, and is layer 0 where the sheet has
   assert.equal(currentLayerOf('wire', layers), 'wire');
   assert.equal(currentLayerOf('notes', layers), '0');
   assert.equal(currentLayerOf(null, layers), '0');
-  // While the layers are still coming, the one kept: a circle drawn then goes on it, not on 0.
+  // While the layers are still coming, the prompt uses the one kept.
   assert.equal(currentLayerOf('wire', null), 'wire');
   assert.equal(currentLayerOf(null, null), '0');
   // Reopening the box asks again for the same sheet's layers: they stay
@@ -426,6 +428,39 @@ test('the current layer is kept for each set, and is layer 0 where the sheet has
   assert.equal(colorIndex(1), 1);
   assert.equal(colorIndex('#ff0000'), 7);
   assert.equal(colorIndex(undefined), 7);
+});
+
+test('only adds with a layer name need the sheet’s layers', () => {
+  const operations = [
+    { op: 'move', layer: 'wire' },
+    { op: 'change_object', layer: 'wire' },
+    { op: 'delete' },
+    { op: 'copy' },
+    { op: 'array' },
+    { op: 'add_circle' },
+    { op: 'add_line', layer: 7 },
+  ];
+  assert.equal(hasAddLayer({ operations }), false);
+  assert.deepEqual(resolveAddLayers({ operations }, []), { operations });
+});
+
+test('a tool’s adds use the layer kept where available, preserving the guide and the original change set', () => {
+  const line = { op: 'add_line', layer: 'wire', sheet: 'A' };
+  const text = { op: 'add_text', layer: 'notes', contents: 'Panel' };
+  const move = { op: 'move', layer: 'notes' };
+  const guide = { guide: 3, step: 1 };
+  const changeSet = { operations: [move, line, text], guide };
+  const original = structuredClone(changeSet);
+  assert.equal(hasAddLayer(changeSet), true);
+  assert.deepEqual(resolveAddLayers(changeSet, [{ name: 'wire' }]), {
+    operations: [move, line, { ...text, layer: '0' }],
+    guide,
+  });
+  assert.deepEqual(resolveAddLayers(changeSet, []), {
+    operations: [move, { ...line, layer: '0' }, { ...text, layer: '0' }],
+    guide,
+  });
+  assert.deepEqual(changeSet, original);
 });
 
 test('every tool is found by its name', () => {

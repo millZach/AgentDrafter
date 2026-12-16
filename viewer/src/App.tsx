@@ -68,10 +68,12 @@ import {
   coordinates,
   currentLayerOf,
   droppedOnLoad,
+  hasAddLayer,
   layersWhileAsked,
   DEFAULT_RUNNING,
   originWords,
   readCurrentLayer,
+  resolveAddLayers,
   writeCurrentLayer,
   type LayerEntry,
   type ToolOutcome,
@@ -1959,6 +1961,9 @@ function DrawingWorkspace({
           const guideRunId = cs !== s.change_set ? runNow.current?.runId : undefined;
           startPreview(cs !== s.change_set ? { ...s, change_set: cs } : s, guideRunId);
           asking = true;
+        } else if (layerKey && (layers === null || layersOf.current !== layerKey) && hasAddLayer(s.change_set)) {
+          // Keep this sheet's reply with the edit, even if the drafter changes tabs.
+          void sendGuided({ ...s, pendingLayers: firstLayers() });
         } else {
           void sendGuided(s);
         }
@@ -2023,10 +2028,14 @@ function DrawingWorkspace({
         }
         if (done.followUp) triggerDwgRead(false);
       }
-      const prepared =
+      let prepared =
         isDwg && readReport && summary
           ? normalizeOriginalChangeSet(s.change_set, readReport.sheet, summary.sheet)
           : s.change_set;
+      // Wait inside the send queue so a later edit cannot overtake this one.
+      if (keep === undefined && s.pendingLayers) {
+        prepared = resolveAddLayers(prepared, await s.pendingLayers);
+      }
       const changeInput = changeInputFor(source, prepared, s.newestSeen);
       if (isDwg && readReport?.sha256) changeInput.expected_original_sha256 = readReport.sha256;
       if (isDwg && allowLoss) changeInput.allow_loss = true;
@@ -2849,43 +2858,58 @@ function DrawingWorkspace({
   // when the box is opened, which takes in a layer a change set added. Not
   // after every change set, which would add a request to each one landing.
   const [layersAsked, setLayersAsked] = useState(0);
-  const hasTemplate = !!summary?.template;
+  const layerSheet = summary?.entry === null && (summary.template || isDwg) &&
+    !(isDwg && (readPending || (displaySource === source && damagedOriginal)))
+    ? summary.sheet : null;
+  const layerKey = layerSheet === null ? '' : `${displaySource}|${upper(layerSheet)}`;
   // The sheet the layers held are of: asked again for the same sheet, as
   // when the box is reopened, they stay until the reply replaces them.
   const layersOf = useRef('');
+  const layersPending = useRef<{ of: string; promise: Promise<LayerEntry[]> } | null>(null);
+  function queryLayers() {
+    return call<{ layers: { sheet: string; layers: LayerEntry[] }[] }>(
+      'query',
+      { source: displaySource, ...(isDwg ? {} : { sheet: layerSheet }), query: { kind: 'layers' } },
+      token,
+    ).then(
+      (r) => r.layers[0]?.layers ?? [],
+      () => [],
+    );
+  }
+  // A tool finishing before the effect runs can start the same request.
+  function firstLayers() {
+    if (layersPending.current?.of === layerKey) return layersPending.current.promise;
+    const promise = queryLayers();
+    layersPending.current = { of: layerKey, promise };
+    void promise.then(() => {
+      if (layersPending.current?.promise === promise) layersPending.current = null;
+    });
+    return promise;
+  }
   useEffect(() => {
-    if (
-      !summary ||
-      summary.entry !== null ||
-      (!hasTemplate && !isDwg) ||
-      (isDwg && (readPending || (displaySource === source && damagedOriginal)))
-    ) {
+    if (!layerKey) {
       // None held for a sheet as it is: the next ask starts from nothing.
       layersOf.current = '';
+      layersPending.current = null;
       setLayers([]);
       return;
     }
     // Another sheet's are still coming: the layer kept is the current one
     // until they come. The same sheet's stay as they are meanwhile.
-    const of = `${displaySource}|${upper(summary.sheet)}`;
-    const was = layersOf.current;
-    layersOf.current = of;
-    setLayers((held) => layersWhileAsked(was, of, held));
+    const held = layersWhileAsked(layersOf.current, layerKey, layers);
+    layersOf.current = layerKey;
+    setLayers(held);
+    const reply = held === null ? firstLayers() : queryLayers();
     let current = true;
-    call<{ layers: { sheet: string; layers: LayerEntry[] }[] }>(
-      'query',
-      { source: displaySource, ...(isDwg ? {} : { sheet: summary.sheet }), query: { kind: 'layers' } },
-      token,
-    ).then(
-      (r) => current && setLayers(r.layers[0]?.layers ?? []),
-      () => current && setLayers([]),
-    );
+    void reply.then((entries) => {
+      if (current) setLayers(entries);
+    });
     return () => {
       current = false;
     };
     // The summary itself changes with each drawing: only what is asked by matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [summary?.sheet, summary?.entry, hasTemplate, isDwg, readPending, damagedOriginal, layersAsked, source, displaySource, token]);
+  }, [layerKey, layerSheet, isDwg, layersAsked, displaySource, token]);
   const currentLayer = currentLayerOf(keptLayer, layers);
   const layerEntry = layers?.find((l) => l.name === currentLayer);
   const chooseLayer = (name: string) => {
