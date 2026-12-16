@@ -1837,6 +1837,48 @@ objects:
         assert(problems.length === 0, problems.join('; '));
         await context.close();
       }
+      // Dark layer colours on the grid, in the Layer box and on paper.
+      {
+        writeFileSync(join(scratch, 'dark.yaml'), `units: mm
+paper: [60, 40]
+layers:
+  blue: {color: 178, lineweight: 2}
+  grey: {color: 250, lineweight: 2}
+  red: {color: 18, lineweight: 2}
+objects:
+  - line: {from: [10, 30, 0], to: [50, 30, 0], layer: blue}
+  - line: {from: [10, 20, 0], to: [50, 20, 0], layer: grey}
+  - line: {from: [10, 10, 0], to: [50, 10, 0], layer: red}
+`);
+        const context = await b.newContext(LAPTOP);
+        const { page, problems } = await open(context, `${server.base}/?source=dark.yaml`, null);
+        const [screen, paper] = await page.evaluate(() =>
+          [false, true].map((white) => {
+            const view = { left: 0, top: 40, scale: 4, width: 240, height: 160, white };
+            const pixels = atob(window.agentdrafterViewer.capture(view));
+            // Sample the centre of each stroke, clear of its antialiased edges.
+            return [40, 80, 120].map((y) => {
+              const offset = (y * view.width + 120) * 4;
+              return [0, 1, 2].map((channel) => pixels.charCodeAt(offset + channel)).join(', ');
+            });
+          }),
+        );
+        const layers = [
+          ['blue', '0, 0, 114', '95, 95, 255'],
+          ['grey', '84, 84, 84', '120, 120, 120'],
+          ['red', '114, 0, 0', '236, 0, 0'],
+        ];
+        for (const [i, [layer, original, lifted]] of layers.entries()) {
+          assert(paper[i] === original, `${layer} on paper: ${paper[i]}, expected ${original}`);
+          assert(screen[i] === lifted, `${layer} on screen: ${screen[i]}, expected ${lifted}`);
+          // The Layer box gets its swatch from the renderer's screen_color.
+          await page.selectOption('select[data-layer]', layer);
+          const swatch = await page.locator('.layerbox .sw').evaluate((el) => getComputedStyle(el).backgroundColor);
+          assert(swatch === `rgb(${screen[i]})`, `${layer} swatch ${swatch} should match its stroke ${screen[i]}`);
+        }
+        assert(problems.length === 0, problems.join('; '));
+        await context.close();
+      }
       // A laptop.
       {
         const context = await b.newContext(LAPTOP);
