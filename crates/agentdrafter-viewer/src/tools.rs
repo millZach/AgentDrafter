@@ -816,7 +816,6 @@ impl Tools {
             match &mut running.step {
                 Step::LineNext { points } => points.iter_mut().for_each(follow),
                 Step::CircleRadius { center, .. } => follow(center),
-                Step::RectangleSecond { first } => follow(first),
                 Step::TextType { at, lines, .. } => {
                     follow(at);
                     lines.iter_mut().for_each(|(_, t)| follow(t));
@@ -1419,6 +1418,8 @@ impl Tools {
             }
             Step::RectangleFirst => {
                 log.push(format!("RECTANG first corner {where_}"));
+                // Keep the snap in the log, but pin the rectangle to the point taken.
+                point.snap = None;
                 Some(Step::RectangleSecond {
                     first: point.clone(),
                 })
@@ -2429,9 +2430,9 @@ impl Tools {
         let [x1, y1] = second.at;
         let mut op = self.add("add_polyline");
         op["points"] = json!([
-            self.point_value(first, false),
+            Taken::typed([x0, y0], first.z).coordinates(),
             Taken::typed([x1, y0], first.z).coordinates(),
-            self.point_value(second, false),
+            Taken::typed([x1, y1], first.z).coordinates(),
             Taken::typed([x0, y1], first.z).coordinates(),
         ]);
         op["closed"] = json!(true);
