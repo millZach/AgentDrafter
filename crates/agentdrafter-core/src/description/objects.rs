@@ -481,7 +481,7 @@ pub(super) fn object(
                 objects, freezes, ..
             },
         ) => {
-            let mut view = viewport(&fields, units, layer, tables.annotation_scales)?;
+            let mut view = viewport(&fields, layer, tables)?;
             if let Some(node) = fields.get("frozen_layers") {
                 let path = fields.path_of("frozen_layers");
                 if let Some(pending) = freezes {

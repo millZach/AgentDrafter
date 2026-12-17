@@ -2138,8 +2138,8 @@ fn operation_schema(spec: &Spec, defs: &Map<String, Value>, allow_omitted_sheet:
             "properties": {
                 "target": target,
                 "clip": {
-                    "description": "The boundary to clip the viewport to, on the paper, or \
-                                    null to take its boundary away.",
+                    "description": "A boundary on paper, with optional layer and pen overrides, \
+                                    or null to remove the boundary.",
                     "anyOf": [
                         { "$ref": "#/$defs/viewport_clip" },
                         { "type": "null" },

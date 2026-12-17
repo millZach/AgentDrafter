@@ -2432,13 +2432,13 @@ fn apply_op(at: &mut Attempt, op: &Operation, settings: &Settings) -> Applied {
         op_err(
             ErrorCode::Locked,
             format!(
-                "`{id}` sits on layer `{layer}`, which is locked; unlock it first with \
+                "`{id}` uses layer `{layer}`, which is locked; unlock it first with \
                  change_layer, set: {{\"locked\": false}}, in this change set or an earlier one"
             ),
             "target",
         )
     };
-    let target_locked = locked_layer(at, &found);
+    let target_locked = locked_layer(at, &found, op);
     if let (Some(layer), Body::Move { .. } | Body::Delete { .. }) = (&target_locked, &op.body) {
         let reach = at.reach(found.file, found.row);
         return fail(reach, locked(&found.id, layer));
@@ -2572,7 +2572,7 @@ fn apply_op(at: &mut Attempt, op: &Operation, settings: &Settings) -> Applied {
         // stands, so that model space stays where it showed.
         Body::Change {
             clip: Some(clip), ..
-        } => match clipped_keys(at, op, &reach, &id, clip, units) {
+        } => match clipped_keys(at, op, &reach, &id, clip) {
             Ok(set) => Some(set),
             Err(e) => return fail(reach, e),
         },
@@ -3471,20 +3471,31 @@ fn join_and(items: &[String]) -> String {
     }
 }
 
-/// The layer the object `found` sits on, when that layer is locked in its
-/// sheet's template; an object with no layer sits on layer `0`.
-fn locked_layer(at: &mut Attempt, found: &Found) -> Option<String> {
-    let layer = at
-        .file(found.file)
-        .ok()?
+/// A locked layer the operation would touch on this object or its
+/// viewport boundary. The boundary can be on a layer of its own.
+fn locked_layer(at: &mut Attempt, found: &Found, op: &Operation) -> Option<String> {
+    let record = at.file(found.file).ok()?;
+    let layer = record
         .object_value(found.list, found.index, "layer")
         .unwrap_or_else(|| "0".to_owned());
-    let t = at.files.template_of[found.row];
-    let locked = at
-        .template(t)
-        .ok()?
-        .table_value(Table::Layer.key(), &layer, "locked");
-    (locked.as_deref() == Some("true")).then_some(layer)
+    let boundary = match &op.body {
+        Body::Change {
+            set, clip: None, ..
+        } => record.clip_layer(found.list, found.index, Some(set)),
+        Body::Change { clip: Some(_), .. }
+        | Body::Move { .. }
+        | Body::Delete { .. }
+        | Body::Transform { .. }
+        | Body::Copy { .. } => record.clip_layer(found.list, found.index, None),
+        _ => None,
+    };
+    let template = at.template(at.files.template_of[found.row]).ok()?;
+    std::iter::once(layer).chain(boundary).find(|name| {
+        template
+            .table_value(Table::Layer.key(), name, "locked")
+            .as_deref()
+            == Some("true")
+    })
 }
 
 /// Applies `set_page_setup` (`PAGESETUP`) to a template's top-level or named
@@ -3747,7 +3758,7 @@ fn apply_set_object_scales(
     // Validate every target is an annotative-capable object kind and unlocked.
     const SUPPORTED: &[&str] = &["text", "mtext", "dimension", "mleader", "hatch", "insert"];
     for (f, key) in &resolved {
-        if let Some(layer) = locked_layer(at, f) {
+        if let Some(layer) = locked_layer(at, f, op) {
             return Applied {
                 sheets: all_sheets,
                 outcome: Err(op_err(
@@ -6487,13 +6498,13 @@ fn apply_move_group(
     }
     let reach: Vec<usize> = reach_set.into_iter().collect();
     for f in &found {
-        if let Some(layer) = locked_layer(at, f) {
+        if let Some(layer) = locked_layer(at, f, op) {
             return Applied {
                 sheets: reach,
                 outcome: Err(op_err(
                     ErrorCode::Locked,
                     format!(
-                        "`{}` sits on layer `{layer}`, which is locked; unlock it first",
+                        "`{}` uses layer `{layer}`, which is locked; unlock it first",
                         f.id
                     ),
                     "target",
@@ -6608,13 +6619,13 @@ fn apply_delete_group(at: &mut Attempt, op: &Operation, target: &Target) -> Appl
     }
     let reach: Vec<usize> = reach_set.into_iter().collect();
     for f in &found {
-        if let Some(layer) = locked_layer(at, f) {
+        if let Some(layer) = locked_layer(at, f, op) {
             return Applied {
                 sheets: reach,
                 outcome: Err(op_err(
                     ErrorCode::Locked,
                     format!(
-                        "`{}` sits on layer `{layer}`, which is locked; unlock it first",
+                        "`{}` uses layer `{layer}`, which is locked; unlock it first",
                         f.id
                     ),
                     "target",
@@ -6713,13 +6724,13 @@ fn apply_change_group(
     }
     let reach: Vec<usize> = reach_set.into_iter().collect();
     for f in &found {
-        if let Some(layer) = locked_layer(at, f) {
+        if let Some(layer) = locked_layer(at, f, op) {
             return Applied {
                 sheets: reach,
                 outcome: Err(op_err(
                     ErrorCode::Locked,
                     format!(
-                        "`{}` sits on layer `{layer}`, which is locked; unlock it first",
+                        "`{}` uses layer `{layer}`, which is locked; unlock it first",
                         f.id
                     ),
                     "target",
@@ -7097,13 +7108,13 @@ fn found_objects<'t>(
                 ),
             ));
         }
-        if let Some(layer) = locked_layer(at, f) {
+        if let Some(layer) = locked_layer(at, f, op) {
             return Err(fail(
                 reach,
                 op_err(
                     ErrorCode::Locked,
                     format!(
-                        "`{}` sits on layer `{layer}`, which is locked, so it is not {done}; \
+                        "`{}` uses layer `{layer}`, which is locked, so it is not {done}; \
                          unlock it first with change_layer, set: {{\"locked\": false}}, in \
                          this change set or an earlier one",
                         f.id
@@ -12901,7 +12912,6 @@ fn clipped_keys(
     sheets: &[usize],
     id: &str,
     clip: &Value,
-    units: Unit,
 ) -> Result<serde_json::Map<String, Value>, Error> {
     let fail =
         |code: ErrorCode, message: String| op_error(op.index, op.spec.name, code, message, "clip");
@@ -12956,7 +12966,7 @@ fn clipped_keys(
         set.insert("height".into(), length(viewport.height));
         return Ok(set);
     }
-    let boundary = crate::description::clip_from(clip, units)
+    let boundary = crate::description::clip_from(clip, &record.sheet)
         .map_err(|e| op_error(op.index, op.spec.name, e.code, e.message, "clip"))?;
     let clipped = viewport.clipped_to(boundary);
     let v = clipped.view_center;

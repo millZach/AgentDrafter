@@ -108,6 +108,7 @@ fn a_sheet_reads_in_several_layouts_each_on_its_paper() {
         round.clip,
         Some(Clip::Circle {
             center: agentdrafter_core::Point3::new(148.5, 300.0, 0.0),
+            style: Default::default(),
             radius: 50.0
         })
     );
@@ -291,6 +292,124 @@ fn every_layout_boundary_and_frozen_layer_reads_back_from_the_dwg() {
         parse_sheet_description(clipped).unwrap().objects
     );
     assert_eq!(read.objects_not_read, 0);
+}
+
+#[test]
+fn a_viewport_boundary_keeps_its_own_layer_and_pen_through_the_dwg() {
+    let dir = scratch("clip-pen");
+    let text = "units: mm
+paper: ISO A4 landscape
+layout: {name: Panel}
+linetypes:
+  DASH: {description: Simple, pattern: [5, -3]}
+layers:
+  vp: {color: red, on: false}
+  edge: {color: blue, lineweight: 0.70}
+objects:
+  - line: {from: [-100, 0, 0], to: [100, 0, 0]}
+  - viewport: {layer: vp, color: 2, lineweight: 1.40, clip: {layer: edge, color: ByLayer, points: [[15, 60, 0], [135, 60, 0], [75, 150, 0]], linetype: DASH, linetype_scale: 2, plot_style: Fine, transparency: 30}, view_center: [0, 0, 0], scale: 1}
+  - viewport: {layer: vp, clip: {layer: edge, center: [220, 105, 0], radius: 40, lineweight: 1.00}, view_center: [0, 0, 0], scale: 1}
+";
+    let dwg = built(&dir, text);
+    let sheet = parse_sheet_description(text).unwrap();
+    let read = read_dwg(&dwg).unwrap();
+    assert_eq!(read.objects_not_read, 0);
+    assert_eq!(read.objects, sheet.objects);
+    for source in [dir.join("sheet.yaml"), dwg] {
+        let Answer::Layout { layouts, .. } = query(&source, Query::Layout).answer else {
+            panic!("layout")
+        };
+        let info = serde_json::to_value(&layouts[0].viewports[0]).unwrap();
+        assert_eq!(info["layer"], "vp");
+        assert_eq!(info["lineweight"], 1.40);
+        assert_eq!(info["clip"]["polyline"]["layer"], "edge");
+        assert_eq!(info["clip"]["polyline"]["color"], "ByLayer");
+        let list = drawn(&source, None).display_list;
+        for (index, weight) in [(1, 1.40), (2, 1.00)] {
+            let frame = list.items.iter().find(|i| i.object == index).unwrap();
+            assert_eq!(frame.color.0, 5);
+            let Shape::Stroke { lineweight, runs } = &frame.shape else {
+                panic!("frame")
+            };
+            assert_eq!(*lineweight, weight);
+            if index == 1 {
+                assert!(runs.len() > 3);
+                assert_eq!(frame.plot_style.as_deref(), Some("Fine"));
+                assert_eq!(frame.transparency, 30);
+            }
+            assert!(list
+                .items
+                .iter()
+                .any(|i| i.object == 0 && i.viewport == Some(index)));
+        }
+    }
+}
+
+#[test]
+fn a_boundary_keeps_its_own_layer_and_linetype_through_renames_and_a_move() {
+    let set = two_set("clip-layer");
+    let template = "templates/two.yaml";
+    let target = json!({"id": "TWO-001/back-bare"});
+    let reply = apply(
+        &set,
+        json!([
+            {"op": "add_layer", "template": template, "name": "edge", "color": 5},
+            {"op": "add_linetype", "template": template, "name": "DASH", "pattern": [5, -3]},
+            {"op": "clip_viewport", "target": target,
+             "clip": {"center": [150, 120, 0], "radius": 45, "layer": "edge", "linetype": "DASH", "color": 1}},
+            {"op": "rename_layer", "template": template, "name": "edge", "to": "border"},
+            {"op": "rename_linetype", "template": template, "name": "DASH", "to": "SHORT"},
+            {"op": "move", "target": target, "by": [2, 3, 0]}
+        ]),
+    );
+    assert!(reply.ok, "{:?}", reply.error);
+    let sheet = template_sheet(&set);
+    let view = viewport(&sheet.objects[7]);
+    assert_eq!(view.layer, "vp");
+    assert_eq!(view.center, agentdrafter_core::Point3::new(152., 123., 0.));
+    let clip = serde_json::to_value(&view.clip).unwrap();
+    assert_eq!(clip["circle"]["layer"], "border");
+    assert_eq!(clip["circle"]["linetype"], "SHORT");
+    for (op, name) in [("delete_layer", "border"), ("delete_linetype", "SHORT")] {
+        let reply = apply(
+            &set,
+            json!([{"op": op, "template": template, "name": name}]),
+        );
+        let report = reply.result.unwrap();
+        let error = report.operations[0].error.as_ref().unwrap();
+        assert_eq!(error.code, ErrorCode::InUse, "{error:?}");
+        assert!(error.message.contains("back-bare"));
+    }
+}
+
+#[test]
+fn a_locked_boundary_stays_put_while_the_view_can_pan() {
+    let set = two_set("clip-layer-locked");
+    let target = json!({"id": "TWO-001/back-bare"});
+    let reply = apply(
+        &set,
+        json!([
+            {"op":"add_layer", "template":"templates/two.yaml", "name":"edge", "locked":true},
+            {"op":"clip_viewport", "target":target, "clip":{"center":[160,110,0], "radius":50, "layer":"edge"}},
+            {"op":"change_viewport", "target":target, "view_center":[50,60,0]}
+        ]),
+    );
+    assert!(reply.ok, "{:?}", reply.error);
+    let before = template_sheet(&set);
+    for op in [
+        json!({"op":"move", "target":target, "by":[2,3,0]}),
+        json!({"op":"clip_viewport", "target":target, "clip":null}),
+        json!({"op":"delete", "target":target}),
+        json!({"op":"change", "target":target, "set":{"color":4}}),
+    ] {
+        let reply = apply(&set, json!([op]));
+        assert!(!reply.ok);
+        let report = reply.result.unwrap();
+        let error = report.operations[0].error.as_ref().unwrap();
+        assert_eq!(error.code, ErrorCode::Locked, "{error:?}");
+        assert!(error.message.contains("edge"));
+        assert_eq!(template_sheet(&set).objects, before.objects);
+    }
 }
 
 #[test]
@@ -1139,6 +1258,24 @@ fn the_schema_takes_layouts_clips_and_frozen_layers_as_the_reader_does() {
                 json!({"clip": {"points": [[0, 0, 0], {"point": [10, 0, 0], "bulge": 1}, [10, 10, 0]]}})
             )])),
             true,
+        ),
+        (
+            two(json!([vp(
+                json!({"clip":{"center":[50,50,0], "radius":5, "layer":"0", "color":"ByLayer","lineweight":0.7}})
+            )])),
+            true,
+        ),
+        (
+            two(json!([vp(
+                json!({"clip":{"points":[[0,0,0],[10,0,0],[10,10,0]], "linetype_scale":2, "transparency":35}})
+            )])),
+            true,
+        ),
+        (
+            two(json!([vp(
+                json!({"clip":{"center":[50,50,0], "radius":5, "lineweight":-1}})
+            )])),
+            false,
         ),
         (two(json!([vp(with_clip)])), false),
         (

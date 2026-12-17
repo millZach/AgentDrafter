@@ -1147,11 +1147,10 @@ fn add_to(
 }
 
 /// Adds the sheet's viewport `viewport` to its layout, named `layout`,
-/// with its ID and name, as AutoCAD's MVIEW makes one: a clipped one after
-/// its boundary, an object of the layout's paper space on the viewport's
-/// layer, with its pen, whose reactor is the viewport, as AutoCAD 2026's
-/// VPCLIP and MVIEW left made-up ones; and freezing the layers it lists,
-/// by their handles, as VPLAYER does.
+/// with its ID and name. Add its clipping boundary first, as AutoCAD
+/// 2026's VPCLIP did on a made-up drawing. The boundary keeps its own
+/// layer and pen and the viewport as its reactor. The viewport freezes
+/// each layer by its handle, as VPLAYER does.
 fn add_viewport(
     drawing: &mut CadDocument,
     sheet: &crate::model::Sheet,
@@ -1169,15 +1168,12 @@ fn add_viewport(
     let boundary = match &viewport.clip {
         Some(clip) => {
             let mut boundary = layout::dwg_boundary(clip);
+            let (layer, properties) = viewport.frame_style();
             let common = boundary.common_mut();
-            viewport.layer.clone_into(&mut common.layer);
-            set_properties(common, &viewport.properties);
+            layer.clone_into(&mut common.layer);
+            set_properties(common, &properties);
             if named_plot_styles {
-                page_setup::set_entity_plot_style(
-                    drawing,
-                    boundary.common_mut(),
-                    &viewport.properties.plot_style,
-                );
+                page_setup::set_entity_plot_style(drawing, common, &properties.plot_style);
             }
             Some(
                 drawing
@@ -2667,10 +2663,9 @@ fn decode_report(
 /// at all and whose type it could not tell.
 const UNREADABLE: &str = "UNREADABLE_RECORD";
 
-/// One of our viewports, if the DWG viewport `v` is one the core draws,
-/// with its pen: its boundary, when it is clipped, one the core reads,
-/// drawn with the viewport's pen as a build writes it, and every layer it
-/// freezes one of the drawing's.
+/// A supported viewport and its clipping object. The two entities can
+/// have their own layers and pens. Preserve each difference, including
+/// explicit ByLayer values where the viewport has an override.
 fn read_viewport_of(
     drawing: &CadDocument,
     v: &acadrust::entities::Viewport,
@@ -2685,13 +2680,19 @@ fn read_viewport_of(
     } else {
         let boundary = drawing.get_entity(v.clip_boundary_handle)?;
         let common = boundary.common();
-        let same_pen = layer_of(common) == layer
-            && !common.invisible
-            && read_properties_in(common, named_mode, ps_map).as_ref() == Some(&properties);
-        if !same_pen {
-            return None;
-        }
-        Some(layout::read_boundary(boundary)?)
+        let pen = read_properties_in(common, named_mode, ps_map).filter(|_| !common.invisible)?;
+        let edge = layer_of(common);
+        let style = crate::model::ClipStyle {
+            layer: (edge != layer).then_some(edge),
+            color: (pen.color != properties.color).then_some(pen.color),
+            linetype: (pen.linetype != properties.linetype).then_some(pen.linetype),
+            lineweight: (pen.lineweight != properties.lineweight).then_some(pen.lineweight),
+            linetype_scale: (pen.linetype_scale != properties.linetype_scale)
+                .then_some(pen.linetype_scale),
+            plot_style: (pen.plot_style != properties.plot_style).then_some(pen.plot_style),
+            transparency: (pen.transparency != properties.transparency).then_some(pen.transparency),
+        };
+        Some(layout::read_boundary(boundary, style)?)
     };
     let frozen = v
         .frozen_layers

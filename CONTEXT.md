@@ -85,7 +85,7 @@ AutoCAD's paper-space tab that holds a sheet: its name, its paper, its paper spa
 _Avoid_: sheet (a sheet is the page; a layout holds one), tab, paper space (the space a layout draws in)
 
 **Viewport**:
-A window on a layout's paper that shows model space at a scale, centred on a model point, its view centre, as AutoCAD's MVIEW makes one: seen from above (`top`, `[0, 0, 1]`) or along an optional `view_direction` (such as `front`, `right`, `se_isometric`, or any non-zero `[x, y, z]`), rectangular or clipped to a clipping boundary, cut at its edge, and locked or not against its view being changed, with layers frozen in it alone or none. It is an object of paper space, and its frame plots as AutoCAD's does: a rectangle as its thinnest line, a clipping boundary with the viewport's pen.
+A window on a layout's paper that shows model space at a scale, centred on a model point, its view centre, as AutoCAD's MVIEW makes one: seen from above (`top`, `[0, 0, 1]`) or along an optional `view_direction` (such as `front`, `right`, `se_isometric`, or any non-zero `[x, y, z]`), rectangular or clipped to a clipping boundary, cut at its edge, and locked or not against its view being changed, with layers frozen in it alone or none. It is an object of paper space. AutoCAD plots a rectangular frame at its thinnest lineweight and a clipping boundary with the boundary's own pen.
 _Avoid_: view, window (a window is a selection box), viewport alone for AutoCAD's model-space tiles (VPORTS)
 
 **View direction**:
@@ -93,7 +93,7 @@ The orthographic direction vector (`view_direction` on a viewport; AutoCAD's `VI
 _Avoid_: camera (the projection is orthographic), angle
 
 **Clipping boundary**:
-The closed polyline, its segments straight or arcs, or the circle on a layout's paper that a viewport is clipped to instead of its rectangle, as AutoCAD's VPCLIP and MVIEW's Object and Polygonal options make it: model space shows inside it alone, its ink cut there, and it is the viewport's frame. The viewport's window is the box round it.
+The closed polyline, its segments straight or arcs, or the circle on a layout's paper that a viewport is clipped to instead of its rectangle, as AutoCAD's VPCLIP and MVIEW's Object and Polygonal options make it: model space shows inside it alone, its ink cut there, and it is the viewport's frame. The viewport's window is the box round it. The boundary can have its own layer and pen. Each setting omitted from the sheet description takes the viewport's value.
 _Avoid_: clip path (the PDF's way of cutting ink), mask (the PNG's), polygonal viewport
 
 **Frozen in a viewport**:

@@ -390,7 +390,7 @@ pub(super) fn dwg_boundary(clip: &Clip) -> EntityType {
             polyline.is_closed = true;
             EntityType::LwPolyline(polyline)
         }
-        Clip::Circle { center, radius } => EntityType::Circle(Circle::from_center_radius(
+        Clip::Circle { center, radius, .. } => EntityType::Circle(Circle::from_center_radius(
             Vector3::new(center.x, center.y, 0.0),
             *radius,
         )),
@@ -400,7 +400,7 @@ pub(super) fn dwg_boundary(clip: &Clip) -> EntityType {
 /// The boundary a DWG object draws, if it is one a viewport can be clipped
 /// to as a build writes it: a closed, flat lightweight polyline with no
 /// width, seen from above, or a circle on the paper, seen from above.
-pub(super) fn read_boundary(object: &EntityType) -> Option<Clip> {
+pub(super) fn read_boundary(object: &EntityType, style: crate::model::ClipStyle) -> Option<Clip> {
     let up = |n: &Vector3| n.x == 0.0 && n.y == 0.0 && n.z == 1.0;
     match object {
         EntityType::LwPolyline(p)
@@ -423,11 +423,16 @@ pub(super) fn read_boundary(object: &EntityType) -> Option<Clip> {
             if bulges.iter().all(|&b| b == 0.0) {
                 bulges.clear();
             }
-            let clip = Clip::Polyline { points, bulges };
+            let clip = Clip::Polyline {
+                points,
+                bulges,
+                style,
+            };
             crate::draw::retraced_span(&clip).is_none().then_some(clip)
         }
         EntityType::Circle(c) if c.center.z == 0.0 && c.thickness == 0.0 && up(&c.normal) => {
             Some(Clip::Circle {
+                style,
                 center: Point3::new(c.center.x, c.center.y, 0.0),
                 radius: c.radius,
             })

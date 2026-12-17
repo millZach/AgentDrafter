@@ -202,7 +202,7 @@ pub use model::{
     LeaderAttachment, MLeader, MLeaderBlock, MLeaderContent, MLeaderStyle, MLeaderText, MTextBox,
     STANDARD_MLEADER_STYLE,
 };
-pub use model::{Cell, Clip, Layout, Paper, Viewport};
+pub use model::{Cell, Clip, ClipStyle, Layout, Paper, Viewport};
 pub use model::{FieldItem, FieldKind, TextField, DEFAULT_FIELD_TEMPLATE, UNEVALUATED_FIELD};
 pub use model::{Hatch, HatchEdge, HatchLoop, HatchPattern, HatchPatternLine, SOLID};
 pub use model::{
