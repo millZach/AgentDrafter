@@ -168,7 +168,7 @@ pub struct Selection {
     /// one `tag` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
-    /// What a text or an mtext says.
+    /// What the object says, including a dimension's displayed text and its stored override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// How the parts match. Without it, exactly.
@@ -990,6 +990,12 @@ impl Selection {
                 Object::Text(t) if m.text(&t.contents, text) => {}
                 Object::MText(t) if m.text(&t.contents, text) => {}
                 Object::Table(t) if t.cells.iter().flatten().any(|c| m.text(&c.text, text)) => {}
+                Object::Dimension(d)
+                    if d.text.as_deref().is_some_and(|t| m.text(t, text))
+                        || record
+                            .sheet
+                            .dimension_style(&d.dimension_style)
+                            .is_some_and(|style| m.text(&d.displayed_text(&style), text)) => {}
                 Object::MLeader(l) if l.content.text().is_some_and(|t| m.text(&t.text, text)) => {}
                 Object::Leader(l)
                     if l.annotation.as_ref().is_some_and(|a| m.text(&a.text, text)) => {}

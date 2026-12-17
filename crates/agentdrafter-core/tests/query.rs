@@ -308,6 +308,54 @@ fn a_query_finds_objects_by_id_name_block_attribute_and_text_on_every_sheet() {
 }
 
 #[test]
+fn find_matches_a_dimensions_displayed_text_and_its_override() {
+    let source = scratch("dimension-text").join("labels.yaml");
+    fs::write(&source, r#"units: mm
+objects:
+  - dimension: {id: width, kind: linear, points: [[0, 0, 0], [50, 0, 0]], location: [25, 10, 0], text: "WIDTH <>"}
+  - dimension: {id: depth, kind: linear, points: [[0, 20, 0], [37, 20, 0]], location: [25, 30, 0]}
+  - mleader: {id: note, leaders: [[[0, 40, 0], [15, 45, 0]]], content: {text: "WIDTH 50"}}
+  - mleader: {id: literal, leaders: [[[0, 50, 0], [15, 55, 0]]], content: {text: "WIDTH <>"}}
+"#).unwrap();
+    let ids = |text: &str, matching| {
+        let query = Selection {
+            text: Some(text.to_owned()),
+            matching,
+            ..Selection::default()
+        };
+        found(&find(&source, query))
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>()
+    };
+
+    // A multileader shows its text literally, including any `<>`.
+    assert_eq!(
+        ids("WIDTH 50", Matching::Exact),
+        ["labels/width", "labels/note"]
+    );
+    assert_eq!(
+        ids("WIDTH <>", Matching::Exact),
+        ["labels/width", "labels/literal"]
+    );
+    assert_eq!(ids("37", Matching::Exact), ["labels/depth"]);
+    assert!(ids("width 50", Matching::Exact).is_empty());
+    assert_eq!(
+        ids("th 5", Matching::Contains),
+        ["labels/width", "labels/note"]
+    );
+    assert_eq!(
+        ids("th <", Matching::Contains),
+        ["labels/width", "labels/literal"]
+    );
+    // A match on both forms still gives the dimension only once.
+    assert_eq!(
+        ids("width", Matching::Contains),
+        ["labels/width", "labels/note", "labels/literal"]
+    );
+}
+
+#[test]
 fn a_query_lists_the_blocks_on_each_sheet_and_reads_attributes_as_json() {
     let set = demo_set("blocks");
 

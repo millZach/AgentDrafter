@@ -1057,7 +1057,7 @@ fn query_schema() -> Value {
                 "block": text("The block an insert places."),
                 "tag": text("An attribute's tag: an insert carrying that attribute, or, with `value`, the attribute the value is looked for in."),
                 "value": text("An attribute's value, in any of an insert's attributes, or in the one `tag` names."),
-                "text": text("What a text or an mtext says."),
+                "text": text("Text the object displays, or a dimension's stored text override, including any `<>`."),
                 "match": {
                     "description": "How the parts match: `exact`, the whole value, or `contains`, a value that holds what is given, in any case. Without it, exact.",
                     "enum": ["exact", "contains"],
