@@ -386,12 +386,11 @@ fn no_layout(fields: &Fields, what: &str) -> Error {
     .at_position(fields.at.line, fields.at.column)
 }
 
-/// A viewport, on its layer, on a sheet whose layers are `layers`.
+/// A viewport on its layer. The caller resolves frozen layers against the full drawing.
 pub(super) fn viewport(
     fields: &Fields,
     units: Unit,
     layer: String,
-    layers: &[Layer],
     declared_scales: &[crate::model::AnnotationScale],
 ) -> Result<Viewport, Error> {
     let clip = match fields.get("clip") {
@@ -455,10 +454,6 @@ pub(super) fn viewport(
         Some(node) => boolean(node, &fields.path_of("locked"))?,
         None => false,
     };
-    let frozen_layers = match fields.get("frozen_layers") {
-        Some(node) => frozen_layers(node, &fields.path_of("frozen_layers"), layers)?,
-        None => Vec::new(),
-    };
     let viewport = Viewport {
         center,
         width,
@@ -470,7 +465,7 @@ pub(super) fn viewport(
         annotation_scale,
         locked,
         clip,
-        frozen_layers,
+        frozen_layers: Vec::new(),
         layer,
         properties: Default::default(),
     };
@@ -602,10 +597,13 @@ pub(crate) fn clip_from(value: &serde_json::Value, units: Unit) -> Result<Clip, 
     clip(&super::edit::node_of(value), "clip", units)
 }
 
-/// The layers a viewport freezes, each named exactly as the sheet defines
-/// it, or `0`, and each once, whatever the case, in the order of the
-/// drawing's layer table: layer `0`, then the sheet's, as it lists them.
-fn frozen_layers(node: &Node, path: &str, layers: &[Layer]) -> Result<Vec<String>, Error> {
+/// Layers frozen in one viewport, named exactly once, in the order
+/// of the drawing's layer table, including layers from inserted blocks.
+pub(super) fn frozen_layers(
+    node: &Node,
+    path: &str,
+    layers: &[Layer],
+) -> Result<Vec<String>, Error> {
     let items = super::sequence(node, path, "a list of layer names")?;
     let mut out: Vec<String> = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
@@ -617,8 +615,8 @@ fn frozen_layers(node: &Node, path: &str, layers: &[Layer]) -> Result<Vec<String
                 Error::new(
                     ErrorCode::UnknownName,
                     format!(
-                        "layer `{name}` is not defined; a viewport freezes layer `0` or one under \
-                         `layers`, named exactly as it is defined"
+                        "layer `{name}` is not defined. A viewport freezes layer `0` or a layer \
+                         on the sheet, including layers from inserted blocks, named exactly as defined"
                     ),
                 ),
                 &at_path,
@@ -953,9 +951,9 @@ pub(crate) fn viewport_def() -> Value {
                 "description": "The layers frozen in this viewport alone, as AutoCAD's VPLAYER \
                                 freezes them: their objects neither draw nor plot through it, \
                                 and the checker does not check them through it, but they draw \
-                                through the sheet's other viewports. Each is layer `0` or one \
-                                under `layers`, named exactly as it is defined, and listed once \
-                                whatever its case.",
+                                through the sheet's other viewports. Each name must match a \
+                                layer in the drawing exactly, including layer `0` and layers \
+                                from inserted blocks. List each layer once.",
                 "type": "array",
                 "items": { "type": TEXT_TYPES },
             },
