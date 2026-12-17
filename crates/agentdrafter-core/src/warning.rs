@@ -331,6 +331,7 @@ impl Warns for ReadReport {
 
 impl Warns for QueryReport {
     fn warn(&self, warnings: &mut Warnings) {
+        warnings.extend(&self.warnings);
         for sheet in &self.sheets {
             warnings.unresolved_xrefs(sheet, &self.unresolved_xrefs);
             warnings.unresolved_medias(sheet, &self.unresolved_media);
@@ -450,6 +451,10 @@ mod tests {
             ("display-list", json!({"source": source})),
             ("check", json!({"source": source})),
             (
+                "query",
+                json!({"source": source,"query":{"kind":"extents"}}),
+            ),
+            (
                 "measure-text",
                 json!({"contents": "AB", "font": "MadeUpSans.ttf", "height": 5}),
             ),
@@ -492,6 +497,145 @@ mod tests {
         let reply: Value = serde_json::from_str(&run("measure-text", &wrong, &settings)).unwrap();
         assert_eq!(reply["error"]["code"], "usage", "{reply}");
         assert_eq!(reply["error"]["field"], "no_system_fonts", "{reply}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queries_warn_only_for_the_fonts_the_answer_uses() {
+        let dir = scratch("query-fonts");
+        let source = dir.join("notes.yaml");
+        fs::write(
+            &source,
+            r#"units: mm
+text_styles:
+  label: {font: label.shx}
+  spare: {font: spare.shx}
+objects:
+  - text: {id: title, contents: AB, position: [50, 50, 0], height: 5, style: label, justify: center}
+  - line: {id: edge, from: [0, 0, 0], to: [10, 0, 0]}
+"#,
+        )
+        .unwrap();
+        let ask = |query: Value| {
+            let input = json!({"source": source, "query": query, "no_system_fonts": true});
+            let reply: Value =
+                serde_json::from_str(&run("query", &input, &Settings::default())).unwrap();
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert!(reply["result"].get("warnings").is_none());
+            reply
+        };
+        for query in [
+            json!({"kind":"extents"}),
+            json!({"kind":"layout"}),
+            json!({"kind":"find", "window":[[0, 0], [20, 20]]}),
+            json!({"kind":"geometry", "crossing":[[48, 49], [52, 56]]}),
+            json!({"kind":"snap", "id":"notes/title", "snap":"node"}),
+        ] {
+            let reply = ask(query);
+            assert_eq!(
+                reply["warnings"],
+                json!([{"code":"font_look_alike", "font":"label.shx", "look_alike":HERSHEY, "sheets":["notes"]}]),
+                "{reply}"
+            );
+        }
+        for query in [
+            json!({"kind":"find", "text":"AB"}),
+            json!({"kind":"geometry", "id":"notes/edge"}),
+            json!({"kind":"snap", "id":"notes/edge"}),
+            json!({"kind":"snap", "id":"notes/title", "snap":"insertion"}),
+            json!({"kind":"find", "id":"notes/edge", "window":[[0, 0], [20, 20]]}),
+            json!({"kind":"attributes", "window":[[0, 0], [100, 100]]}),
+        ] {
+            let reply = ask(query);
+            assert!(reply.get("warnings").is_none(), "{reply}");
+        }
+        // Numeric text in a tolerance uses the implicit Standard style.
+        fs::write(
+            &source,
+            "units: mm\nobjects:\n  - tolerance: {position: [30, 40, 0], text: '0.05'}\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ask(json!({"kind":"extents"}))["warnings"][0]["font"],
+            "txt.shx"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_leader_only_needs_its_font_when_the_answer_uses_its_text() {
+        let dir = scratch("query-leaders");
+        let source = dir.join("arrows.yaml");
+        fs::write(
+            &source,
+            r#"units: mm
+objects:
+  - leader: {id: arrow, points: [[0, 0, 0], [10, 10, 0]], annotation: {text: NOTE}}
+  - mleader: {id: callout, leaders: [[[0, 25, 0], [10, 30, 0]]], content: {text: ABC}}
+"#,
+        )
+        .unwrap();
+        for (query, warns) in [
+            (
+                json!({"kind":"find", "id":"arrows/arrow", "window":[[-5, -5], [15, 15]]}),
+                false,
+            ),
+            (
+                json!({"kind":"snap", "id":"arrows/callout", "snap":"endpoint"}),
+                false,
+            ),
+            (
+                json!({"kind":"snap", "id":"arrows/callout", "snap":"insertion"}),
+                true,
+            ),
+        ] {
+            let reply: Value = serde_json::from_str(&run(
+                "query",
+                &json!({"source":source,"query":query}),
+                &Settings::default(),
+            ))
+            .unwrap();
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply.get("warnings").is_some(), warns, "{reply}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inline_fonts_warn_only_on_the_sheets_that_measure_them() {
+        let dir = scratch("query-inline");
+        fs::write(
+            dir.join("set.yaml"),
+            "units: mm\noutput: dwg\nrows: rows.yaml\n",
+        )
+        .unwrap();
+        fs::write(dir.join("rows.yaml"), "rows:\n  - {sheet: A, template: note.yaml}\n  - {sheet: B, template: line.yaml}\n  - {sheet: C, template: note.yaml}\n").unwrap();
+        fs::write(dir.join("note.yaml"), r#"units: mm
+text_styles:
+  base: {font: unused.shx}
+objects:
+  - mtext: {runs: [{text: AB, font: inline.ttf}], height: 5, position: [0, 0, 0], width: 40, style: base}
+"#).unwrap();
+        fs::write(
+            dir.join("line.yaml"),
+            "units: mm\nobjects:\n  - line: {from: [0, 0, 0], to: [10, 0, 0]}\n",
+        )
+        .unwrap();
+        let input = json!({"source": dir, "query":{"kind":"extents"}, "no_system_fonts":true});
+        let reply: Value =
+            serde_json::from_str(&run("query", &input, &Settings::default())).unwrap();
+        assert_eq!(
+            reply["warnings"],
+            json!([{"code":"font_look_alike", "font":"inline.ttf", "look_alike":HERSHEY, "sheets":["A","C"]}]),
+            "{reply}"
+        );
+        assert_eq!(
+            reply["result"]["font_substitutions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

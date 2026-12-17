@@ -22,6 +22,8 @@
 //!   the baseline AutoCAD's `textbox` drops the gap below them to start at
 //!   the baseline (#59).
 
+use std::cell::Cell;
+
 use super::fonts::{find, find_inline, Font, FontSubstitution, FontUsed};
 use super::{Justify, Text, TextStyle, STANDARD};
 use crate::model::{Object, Point3, Sheet};
@@ -77,6 +79,10 @@ struct InlineFontKey {
 pub(crate) struct SheetFonts {
     styles: Vec<(TextStyle, Font, FontUsed)>,
     inline: Vec<(InlineFontKey, Font, FontUsed, bool, bool)>,
+    // Queries distinguish a font looked up from one used to measure text.
+    // One flag per style, followed by one per inline font. Other commands
+    // report every substitution as before.
+    measured: Option<Vec<Cell<bool>>>,
 }
 
 impl SheetFonts {
@@ -122,6 +128,9 @@ impl SheetFonts {
                     .annotation
                     .as_ref()
                     .is_some_and(|a| a.style == STANDARD),
+                Object::Tolerance(tolerance) => sheet
+                    .dimension_style(&tolerance.dimension_style)
+                    .is_none_or(|style| style.text_style == STANDARD),
                 Object::Dimension(dimension) => sheet
                     .dimension_style(&dimension.dimension_style)
                     .is_some_and(|style| style.text_style == STANDARD),
@@ -174,7 +183,45 @@ impl SheetFonts {
                 inline.push((key, font, used, has_bold, has_italic));
             }
         }
-        Self { styles, inline }
+        Self {
+            styles,
+            inline,
+            measured: None,
+        }
+    }
+
+    /// Limit substitutions to fonts used from this point on.
+    pub(crate) fn track_measurements(&mut self) {
+        self.measured = Some(vec![
+            Cell::new(false);
+            self.styles.len() + self.inline.len()
+        ]);
+    }
+
+    pub(crate) fn clear_measurements(&self) {
+        if let Some(measured) = &self.measured {
+            for used in measured {
+                used.set(false);
+            }
+        }
+    }
+
+    fn note(&self, index: usize) {
+        if let Some(measured) = &self.measured {
+            measured[index].set(true);
+        }
+    }
+
+    fn measured(&self, index: usize) -> bool {
+        self.measured.as_ref().is_none_or(|m| m[index].get())
+    }
+
+    /// Rich text can use the base style's width but give every run its own font.
+    pub(crate) fn width_factor(&self, style: &str) -> f64 {
+        self.styles
+            .iter()
+            .find(|(s, ..)| s.name == style)
+            .map_or(1.0, |(s, ..)| s.width_factor)
     }
 
     /// The styles (and inline MTEXT fonts) whose fonts were replaced, and by what.
@@ -182,8 +229,9 @@ impl SheetFonts {
         let mut out: Vec<FontSubstitution> = self
             .styles
             .iter()
-            .filter(|(_, _, used)| used.substituted)
-            .map(|(style, _, used)| FontSubstitution {
+            .enumerate()
+            .filter(|(i, (_, _, used))| used.substituted && self.measured(*i))
+            .map(|(_, (style, _, used))| FontSubstitution {
                 style: style.name.clone(),
                 font: style.font.clone(),
                 used: used.used.clone(),
@@ -191,8 +239,8 @@ impl SheetFonts {
                 source: used.source,
             })
             .collect();
-        for (key, _, used, _, _) in &self.inline {
-            if !used.substituted {
+        for (i, (key, _, used, _, _)) in self.inline.iter().enumerate() {
+            if !used.substituted || !self.measured(self.styles.len() + i) {
                 continue;
             }
             let sub = FontSubstitution {
@@ -218,8 +266,12 @@ impl SheetFonts {
     pub(crate) fn style(&self, style: &str) -> (&Font, f64) {
         self.styles
             .iter()
-            .find(|(s, _, _)| s.name == style)
-            .map_or((&Font::Hershey, 1.0), |(s, font, _)| (font, s.width_factor))
+            .enumerate()
+            .find(|(_, (s, _, _))| s.name == style)
+            .map_or((&Font::Hershey, 1.0), |(i, (s, font, _))| {
+                self.note(i);
+                (font, s.width_factor)
+            })
     }
 
     /// The font an inline MTEXT run draws with, plus `(has_bold_face, has_italic_face)`.
@@ -235,15 +287,20 @@ impl SheetFonts {
         }
         self.inline
             .iter()
-            .find(|(k, ..)| {
+            .enumerate()
+            .find(|(_, (k, ..))| {
                 k.style == style
                     && k.font.as_deref() == font
                     && k.bold == bold
                     && k.italic == italic
             })
-            .map_or((self.style(style).0, false, false), |(_, f, _, b, i)| {
-                (f, *b, *i)
-            })
+            .map_or_else(
+                || (self.style(style).0, false, false),
+                |(index, (_, f, _, b, i))| {
+                    self.note(self.styles.len() + index);
+                    (f, *b, *i)
+                },
+            )
     }
 
     /// Where `text`'s baseline starts: its position when it is
@@ -323,6 +380,7 @@ mod tests {
                 }
             })],
             inline: Vec::new(),
+            measured: None,
         }
     }
 
@@ -436,6 +494,7 @@ mod tests {
                 ),
             ],
             inline: Vec::new(),
+            measured: None,
         };
 
         let make =

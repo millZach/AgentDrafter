@@ -231,7 +231,7 @@ pub(crate) fn own_points(
     object: &crate::model::Object,
     kind: Option<SnapKind>,
 ) -> Vec<(String, SnapPoint)> {
-    let snaps: Vec<OwnSnap> = reader.own_snaps(object);
+    let snaps = reader.own_snaps_for(object, kind);
     let mut points = Vec::new();
     for k in SnapKind::OWN {
         if kind.is_some_and(|wanted| wanted != k) {

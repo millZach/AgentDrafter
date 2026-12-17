@@ -1050,7 +1050,7 @@ impl<'a> Drawer<'a> {
             return;
         }
         if let Object::Leader(leader) = object {
-            self.leader(index, leader, tolerance, list);
+            self.leader(index, leader, tolerance, list, true);
             return;
         }
         if let Object::Dimension(dimension) = object {
@@ -1797,7 +1797,14 @@ impl<'a> Drawer<'a> {
     /// Adds what an older leader draws to `list`: its line behind its
     /// arrowhead, hooked as AutoCAD hooks it, in its own pen, and its
     /// annotation, as its `part` 0.
-    fn leader(&self, index: usize, leader: &Leader, tolerance: f64, list: &mut DisplayList) {
+    fn leader(
+        &self,
+        index: usize,
+        leader: &Leader,
+        tolerance: f64,
+        list: &mut DisplayList,
+        with_annotation: bool,
+    ) {
         let shown = self.shown(&leader.layer);
         if shown == Shown::Hidden {
             return;
@@ -1806,6 +1813,9 @@ impl<'a> Drawer<'a> {
         let path: Vec<Point2> = leader.path().iter().map(|&p| flat(p)).collect();
         let drawn = leader_lines(&[path], leader.arrowhead, leader.arrow_size, pen, tolerance);
         list.add_shown(shown, index, &[], pen, drawn);
+        if !with_annotation {
+            return;
+        }
         if let Some(annotation) = leader.annotation_text() {
             let lettering = text::draw_mtext(&annotation, self.fonts, pen.lineweight, tolerance);
             let drawn = Drawn {
@@ -2296,6 +2306,7 @@ pub(crate) fn draw_objects(
     fonts: &SheetFonts,
     tolerance: f64,
     most_dashes: usize,
+    included: &[bool],
 ) -> DisplayList {
     let tolerance = if tolerance > 0.0 { tolerance } else { 1e-3 };
     let drawer = Drawer {
@@ -2307,13 +2318,25 @@ pub(crate) fn draw_objects(
         linetype_factor: 1.0,
         frozen_here: &[],
         annotation_scale: sheet.active_annotation_scale().factor(),
-        anno_all_visible: true,
+        anno_all_visible: sheet.layout.is_some() || sheet.anno_all_visible.unwrap_or(true),
         view_bounds: None,
         view: crate::geometry::solid3d::OrthoView::TOP,
     };
     let mut list = DisplayList::default();
     populate_images(sheet, &mut list);
     for (index, object) in sheet.objects.iter().enumerate() {
+        if !included.is_empty() {
+            if !included[index] {
+                continue;
+            }
+            // A selection takes an older leader's line, hook and arrow.
+            // Its annotation is a separate MTEXT in AutoCAD, so even its
+            // font measurements must be left out.
+            if let Object::Leader(leader) = object {
+                drawer.leader(index, leader, tolerance, &mut list, false);
+                continue;
+            }
+        }
         drawer.sheet_object(index, object, tolerance, &mut list);
     }
     list

@@ -28,6 +28,8 @@ Every answer has the same frame, then what its kind found:
 
 `--sheet <sheet>` looks at the one sheet of that name, in any case; a sheet the set does not hold is the `unknown_name` error, which lists its sheets. While a change set has landed on some of the set's sheets and failed on others, the reply also carries the set's mark under `inconsistent` ([Change sets](change-sets.md#an-inconsistent-set)).
 
+When an answer uses text measured with a [look-alike](sheet-description.md#fonts), the reply carries a `font_look_alike` warning beside `ok` for each replaced font. It names just the sheets that used it. This can happen for extents, the model extents in a layout, a window or crossing (even when the text falls outside it), or a snap or dimension whose geometry depends on text placement. Reading a stored value, finding text by its contents or declaring a style that no measured text uses gives no font warning.
+
 **A query that matches nothing is not an error.** Its reply is `ok`, its `count` is 0 and its `message` says so:
 
 ```json
@@ -156,7 +158,7 @@ A point is named as its key in the sheet description. Without one, the object's 
 `agentdrafter query extents <source> [--sheet <sheet>] [--fonts <folder>]...` gives, for each sheet, the box round everything it draws, seen from above, as AutoCAD's extents are: `min` and `max` corners, `width` and `height`, in the declared unit, or `null` for a sheet that draws nothing. The extents follow the geometry, not the dashes a linetype lays along it: a circle of radius 10 drawn with a sparse dashed linetype spans 20 by 20. The sheet is drawn through the drawing pipeline that draws the PNG, with every layer continuous, so text counts as its font draws it, and the reply lists, under `font_substitutions`, each text style whose font was not in a font folder and the look-alike its text was measured with. Curves are drawn as chords within a millionth of the sheet's larger side, so how far a curve reaches is found to within that; straight lines are exact. A sheet drawn in a [layout](sheet-description.md#layouts-and-viewports) draws what it prints, its paper space and model space through its viewports, cut at their edges, so its extents are on the paper, its first layout's on a sheet drawn in several; [`layout`](#layout) gives model space's. The demo set's sheets draw within their trim line:
 
 ```json
-{"ok":true,"result":{"source":"examples/demo-set","units":"in","sheets":["DEMO-003"],"message":"sheet `DEMO-003` draws within 17 by 11 in, from [0, 0] to [17, 11]","kind":"extents","count":1,"extents":[{"sheet":"DEMO-003","extents":{"min":[0.0,0.0],"max":[17.0,11.0],"width":17.0,"height":11.0}}],"font_substitutions":[{"style":"notes","font":"romans.shx","used":"Hershey Roman Simplex","why":"no font folder is set"},"..."]}}
+{"ok":true,"warnings":[{"code":"font_look_alike","font":"romans.shx","look_alike":"Hershey Roman Simplex","sheets":["DEMO-003"]}],"result":{"source":"examples/demo-set","units":"in","sheets":["DEMO-003"],"message":"sheet `DEMO-003` draws within 17 by 11 in, from [0, 0] to [17, 11]","kind":"extents","count":1,"extents":[{"sheet":"DEMO-003","extents":{"min":[0.0,0.0],"max":[17.0,11.0],"width":17.0,"height":11.0}}],"font_substitutions":[{"style":"notes","font":"romans.shx","used":"Hershey Roman Simplex","why":"no font folder is set"},"..."]}}
 ```
 
 ## Snap

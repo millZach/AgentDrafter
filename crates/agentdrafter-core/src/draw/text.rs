@@ -452,7 +452,7 @@ fn measure_rich_line(segs: &[RichSeg<'_>], base_height: f64) -> (Option<Rect>, f
 }
 
 fn lay_out_rich<'a>(text: &MText, fonts: &'a SheetFonts) -> LaidRich<'a> {
-    let (_, style_width) = fonts.style(&text.style);
+    let style_width = fonts.width_factor(&text.style);
     // Split runs on '\n' into paragraphs of styled segments.
     let mut paragraphs: Vec<Vec<RichSeg<'a>>> = vec![Vec::new()];
     for run in &text.runs {
