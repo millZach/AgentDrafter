@@ -795,7 +795,9 @@ A viewport may be clipped to a boundary instead of its rectangle, as AutoCAD's V
   - viewport: {id: view-wired, space: Wiring, center: [57.5, 160, 0], width: 85, height: 160, view_center: [250, 350, 0], scale: '1:6', frozen_layers: [dims]}
 ```
 
-`frozen_layers` lists the layers frozen in one viewport, as AutoCAD's VPLAYER freezes them: their objects neither draw nor plot through that viewport, an insert's own objects on such a layer among them, and the checker does not check them through it, but they draw through every other viewport. Each is layer `0` or one under `layers`, named exactly as it is defined, a name the sheet does not define being the `unknown_name` error and one given twice the `bad_value` error; the reader keeps them in the order of the drawing's layer table, layer `0` first and then the order `layers` gives, as AutoCAD 2026 kept them when it saved them. [`set_frozen_layers`](change-sets.md#viewports) sets the list. The DWG holds them as AutoCAD's VPLAYER writes them: each layer's handle in the viewport's frozen-layer list.
+`frozen_layers` lists the layers frozen in one viewport, as in AutoCAD's VPLAYER. Objects on those layers do not draw, plot or take part in checks through this viewport. They still show through other viewports. Use the exact name of layer `0`, a layer declared on the sheet or a layer brought in by an inserted block, even a nested one. The viewport can appear before the insert. A layer used only by an unused library block is absent from the drawing. An unknown name gives `unknown_name` and a duplicate gives `bad_value`.
+
+The reader keeps the drawing's layer order, starting with `0`, followed by the sheet's layers and then the layers brought in from the library. [`set_frozen_layers`](change-sets.md#viewports) replaces the list. The DWG stores each frozen layer's handle on the viewport.
 
 ### Fonts
 

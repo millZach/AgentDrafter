@@ -547,6 +547,7 @@ fn sheet_and_records(
     let mut place = Place::Sheet {
         library: library.as_ref(),
         xrefs: &xrefs,
+        freezes: library.as_ref().map(|_| Vec::new()),
         objects: Vec::new(),
         noticed: Vec::new(),
         spaces: Vec::new(),
@@ -587,6 +588,7 @@ fn sheet_and_records(
         objects: mut records,
         noticed: in_rows,
         spaces,
+        freezes,
         ..
     } = place
     else {
@@ -650,6 +652,20 @@ fn sheet_and_records(
     };
     if let Some(library) = &library {
         blocks::take_from_library(&mut sheet, library, &fields)?;
+    }
+    // Only inserted blocks contribute layers, even when the viewport
+    // precedes the insert or the insert comes from the sheet's row.
+    for (i, path, node) in freezes.into_iter().flatten() {
+        let crate::model::Object::Viewport(view) = &mut sheet.objects[i] else {
+            unreachable!("only a viewport freezes layers")
+        };
+        view.frozen_layers =
+            layout::frozen_layers(&node, &path, &sheet.layers).map_err(
+                |e| match row_objects_file.as_deref() {
+                    Some(file) if records[i].in_row => e.or_in_file(file),
+                    _ => e,
+                },
+            )?;
     }
     field::resolve_sheet_fields(&mut sheet, &records, sheet_name)?;
     Ok((sheet, records))
@@ -1060,6 +1076,7 @@ pub(crate) fn parse_added_object_json(
     let mut place = objects::Place::Sheet {
         library: Some(&library),
         xrefs: &[],
+        freezes: None,
         objects: Vec::new(),
         noticed: Vec::new(),
         spaces: Vec::new(),

@@ -950,7 +950,8 @@ fn does(spec: &Spec) -> String {
                                   neither draw nor plot through that viewport, and do through \
                                   the others. The list replaces the viewport's own; an empty \
                                   list thaws every layer in it. Each is layer 0 or one of the \
-                                  sheet's, named exactly as it is defined. A viewport is named \
+                                  sheet's layers, including those from inserted blocks, named \
+                                  exactly as defined. A viewport is named \
                                   by target, by its ID or its name."
             .to_owned(),
         Kind::Move => "Moves an object by by, [dx, dy, dz], or from a base point, from, to a \
@@ -2153,10 +2154,9 @@ fn operation_schema(spec: &Spec, defs: &Map<String, Value>, allow_omitted_sheet:
             "properties": {
                 "target": target,
                 "frozen_layers": {
-                    "description": "The layers frozen in the viewport, each layer 0 or one of \
-                                    the sheet's, named exactly as it is defined, and each once \
-                                    whatever its case: the viewport's new list, empty to thaw \
-                                    them all.",
+                    "description": "The layers to freeze in this viewport. Use exact layer names \
+                                    from the drawing, including layer 0 and layers from inserted \
+                                    blocks, each once. Give an empty list to thaw them all.",
                     "type": "array",
                     "items": { "type": "string" },
                 },

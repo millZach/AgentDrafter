@@ -342,6 +342,82 @@ fn drawn(path: &Path, layout: Option<&str>) -> agentdrafter_core::DisplayListRep
 }
 
 #[test]
+fn a_viewport_can_freeze_a_layer_brought_in_by_a_nested_block() {
+    let dir = scratch("freeze-library");
+    fs::write(
+        dir.join("blocks.yaml"),
+        "units: mm
+layers:
+  unused: {color: green}
+  marks: {color: blue}
+  notes: {color: red}
+blocks:
+  SPARE:
+    objects:
+      - line: {layer: unused, from: [0, 0, 0], to: [0, 10, 0]}
+  MARK:
+    objects:
+      - line: {layer: marks, from: [-20, -10, 0], to: [20, 10, 0]}
+      - circle: {layer: notes, center: [0, 0, 0], radius: 10}
+  PANEL:
+    objects:
+      - insert: {block: MARK, position: [0, 0, 0]}
+",
+    )
+    .unwrap();
+    // The viewport precedes the insert that brings in both layers.
+    let sheet = "units: mm
+paper: ISO A4 landscape
+layout: {name: Panel}
+block_library: blocks.yaml
+layers:
+  frame: {color: white}
+objects:
+  - viewport: {center: [75, 105, 0], width: 100, height: 70, view_center: [0, 0, 0], scale: 1, frozen_layers: [marks, frame]}
+  - insert: {block: PANEL, position: [0, 0, 0]}
+  - viewport: {center: [225, 105, 0], width: 100, height: 70, view_center: [0, 0, 0], scale: 1}
+";
+    let dwg = built(&dir, sheet);
+    let read = read_dwg(&dwg).unwrap();
+    assert_eq!(read.objects_not_read, 0);
+    let views: Vec<_> = read
+        .objects
+        .iter()
+        .filter_map(|o| match o {
+            Object::Viewport(v) => Some(&v.frozen_layers),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(views.len(), 2);
+    assert_eq!(*views[0], ["frame", "marks"]);
+    assert!(views[1].is_empty());
+    let list = drawn(&dir.join("sheet.yaml"), None).display_list;
+    let seen = |v, part| {
+        list.items
+            .iter()
+            .any(|item| item.object == 1 && item.viewport == Some(v) && item.nested == [part])
+    };
+    assert!(!seen(0, 0));
+    assert!(seen(0, 1));
+    assert!(seen(2, 0) && seen(2, 1));
+    // A declaration in an unused block cannot add a layer to the sheet.
+    for name in ["unused", "MARKS"] {
+        let path = sheet_at(
+            &dir,
+            &sheet.replace("[marks, frame]", &format!("[{name}, frame]")),
+        );
+        let error =
+            display_list_with(&DisplayListRequest::new(&path), &Settings::default()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnknownName);
+        assert_eq!(
+            error.field.as_deref(),
+            Some("objects[0].viewport.frozen_layers[0]")
+        );
+        assert_eq!(error.line, Some(8));
+    }
+}
+
+#[test]
 fn the_pipeline_cuts_at_a_boundary_and_leaves_out_layers_frozen_in_a_viewport() {
     let dir = scratch("drawn");
     let path = sheet_at(&dir, TWO);

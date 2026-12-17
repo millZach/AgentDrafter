@@ -177,6 +177,10 @@ pub(super) enum Place<'a> {
         /// For each object read so far, the place of the layout whose
         /// paper space it is in; none for model space.
         spaces: Vec<Option<usize>>,
+        /// Viewport index, field path and list to resolve once the inserted
+        /// blocks have brought their layers into the drawing. A single
+        /// object added to an existing drawing has its full layer table.
+        freezes: Option<Vec<(usize, String, Node)>>,
     },
     Block {
         /// What reading the block's objects so far noticed.
@@ -471,14 +475,23 @@ pub(super) fn object(
             tables.annotation_scales,
         )
         .map(Object::Dimension),
-        ("viewport", Place::Sheet { .. }) => viewport(
-            &fields,
-            units,
-            layer,
-            tables.layers,
-            tables.annotation_scales,
-        )
-        .map(Object::Viewport),
+        (
+            "viewport",
+            Place::Sheet {
+                objects, freezes, ..
+            },
+        ) => {
+            let mut view = viewport(&fields, units, layer, tables.annotation_scales)?;
+            if let Some(node) = fields.get("frozen_layers") {
+                let path = fields.path_of("frozen_layers");
+                if let Some(pending) = freezes {
+                    pending.push((objects.len(), path, node.clone()));
+                } else {
+                    view.frozen_layers = super::layout::frozen_layers(node, &path, tables.layers)?;
+                }
+            }
+            Ok(Object::Viewport(view))
+        }
         ("attdef", Place::Block { noticed, .. }) => {
             attribute_definition(&fields, tables, layer, noticed).map(Object::AttributeDefinition)
         }
