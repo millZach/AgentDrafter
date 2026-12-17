@@ -137,6 +137,8 @@ A plant's block may define one tag on several attribute definitions, as AutoCAD 
 
 Zach decided on 2026-11-11 that a title-block cell is declared in the block library. An attribute definition, or a `text` of a block, may give under `cell` the box it draws within: two opposite corners, `[[x, y, z], [x, y, z]]`, in the block's own coordinates, which differ in x and in y. It is seen from above, so z is not used. On each insert the cell is moved, scaled and turned with the insert, and [the checker](check.md) reports text that draws past it, measured as its font draws it. A text or an attribute with no cell is not checked for overflow; an `mtext` and the objects of a sheet take no cell. Only the checker reads it: a DWG is the same with it or without it. The demo set's title block declares a cell for each of its texts and attributes.
 
+Cells apply at every depth. If a title block inserts a revision row twice, the checker measures each row's text and attribute values against the row's own cells. Each overflow names the sheet's insert, the path through the nested inserts to the text, the defining block and field, and the tag for an attribute.
+
 ## What a sheet takes from the library
 
 A sheet holds the blocks it inserts, as the library defines them, and the library's layers, linetypes and text styles those blocks use; blocks it does not insert stay out of its DWG. A layer, linetype or text style the sheet defines too must be defined the same in both, with its name written the same: otherwise the build stops with an error at the sheet's definition, since the block would not draw as the library defines it. Layer `0`, `Continuous` and `Standard`, when the library does not list them, are the sheet's own, as they are in AutoCAD.
@@ -161,7 +163,6 @@ A change set adds a block to a drawing set's library with `add_block` (AutoCAD's
 
 - Renaming or deleting a block, and editing the library's own layers, linetypes and text styles, through a change set.
 - Dynamic blocks, which come in a later ticket.
-- Cells in a nested block: the checker holds only the cells of the block a sheet inserts.
 - Annotative blocks and attributes.
 - Attributes whose place an insert changes.
 - Stretched inserts: an insert's scale is the same along every axis and more than 0. A mirrored insert, `mirrored: true`, nests as one on a sheet does ([Inserts](sheet-description.md#inserts)).

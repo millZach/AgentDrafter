@@ -278,6 +278,10 @@ pub struct CheckedObject {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BlockPart {
     pub block: String,
+    /// The full path from the sheet's insert to this object, such as
+    /// `objects[2].objects[0]`. Omitted for an object of the outer block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// The block library that defines the block, or the DWG.
     pub file: String,
     /// The object's place in the block definition, such as
