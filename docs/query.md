@@ -47,7 +47,7 @@ When an answer uses text measured with a [look-alike](sheet-description.md#fonts
 | `--block` | An insert of the block. |
 | `--tag` | An insert carrying the attribute; with `--value`, the attribute the value is looked for in. |
 | `--value` | An insert one of whose attributes has the value, or the attribute `--tag` names: any occurrence of a tag its block defines more than once. |
-| `--text` | A text or an mtext saying it, a table one of whose cells says it, a multileader whose text or an older leader whose annotation says it, or an insert whose block draws a text or an mtext saying it. |
+| `--text` | A text or an mtext saying it, a table one of whose cells says it, a dimension whose displayed text or stored override says it, a multileader whose text or an older leader whose annotation says it, or an insert whose block draws a text or an mtext saying it. |
 | `--window` | An object wholly within the box, as AutoCAD's selection window takes it: see [Within a box, and touching](#within-a-box-and-touching). |
 | `--crossing` | An object within the box or crossing its edge, as AutoCAD's crossing selection takes it. |
 | `--touching`, `--touching-name` | An object whose geometry meets the object of that ID or name. |
@@ -59,6 +59,8 @@ Each object found comes with its sheet, its ID, whether the record writes that I
 ```json
 {"ok":true,"result":{"source":"examples/demo-set","units":"in","sheets":["DEMO-002"],"message":"1 object has the ID `DEMO-002/border`, on sheet `DEMO-002`","kind":"find","count":1,"objects":[{"sheet":"DEMO-002","id":"DEMO-002/border","id_written":true,"file":"examples/demo-set/templates/ansi-b.yaml","field":"objects[1]","line":18,"column":5,"object":{"type":"polyline","points":[[0.5,0.5,0.0],[16.5,0.5,0.0],[16.5,10.5,0.0],[0.5,10.5,0.0]],"closed":true,"layer":"border"}}]}}
 ```
+
+**Dimensions and multileaders.** A dimension that measures 50 and has the override `WIDTH <>` matches both `--text 'WIDTH 50'` and `--text 'WIDTH <>'`. With no override it matches what its dimension style shows, as [geometry](#geometry) reports it. A multileader displays its stored text literally, so `<>` stays `<>` there. The same matching rules apply to both forms, and an object is listed only once.
 
 **Text an insert's block draws.** `--text` also looks at the text and multiline text in the block each insert draws, as its block library defines the block, and at its [constant attributes](block-library.md#attribute-definitions)' values, which the definition holds. The object found is the insert, and its `block_text` lists each text of the block that matched: the block library's `file`, with `folder/..` taken out of its path where the shorter path names the same file, as it does unless a folder on the way is a link, the text's place in the block definition (`field`) and what it says. The demo set's title block says `DEMO PLANT` on every sheet:
 
