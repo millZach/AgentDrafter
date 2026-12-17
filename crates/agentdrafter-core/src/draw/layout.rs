@@ -88,6 +88,11 @@ pub(super) fn outline(clip: &Clip, tolerance: f64) -> (Vec<Point2>, Vec<bool>) {
             let mut square = Vec::new();
             for (i, a) in points.iter().enumerate() {
                 let b = &points[(i + 1) % points.len()];
+                // A repeated point contributes no edge. Keeping it can
+                // hide the turn at this vertex from the convexity test.
+                if a.x == b.x && a.y == b.y {
+                    continue;
+                }
                 let segment = polyline::segment([a.x, a.y], [b.x, b.y], clip.bulge(i), tolerance);
                 let straight = segment.len() == 2 && (a.x == b.x || a.y == b.y);
                 out.extend(&segment[..segment.len() - 1]);
@@ -333,7 +338,7 @@ fn shows_in_outline(run: &TextRun, outline: &[Point2]) -> bool {
         ]
     };
     match run.drawn {
-        None => super::clip::inside_outline(run.origin, outline),
+        None => super::clip::inside_viewport(run.origin, outline),
         Some([lo, hi]) => {
             let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]].map(at);
             let Some(b) = Bounds::of(corners.into_iter()) else {

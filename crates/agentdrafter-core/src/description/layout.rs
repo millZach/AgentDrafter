@@ -582,6 +582,17 @@ pub(super) fn clip(node: &Node, path: &str, units: Unit) -> Result<Clip, Error> 
             "a clipping boundary encloses an area on the paper; this one is a line or a point",
         ));
     }
+    if let Some((a, b)) = crate::draw::retraced_span(&clip) {
+        return Err(bad_value(
+            fields.require("points")?,
+            &fields.path_of("points"),
+            format!(
+                "clipping segments {a} and {b} retrace the same edge. \
+                 A boundary may cross itself or meet at a point, but must not run \
+                 along the same line or arc twice"
+            ),
+        ));
+    }
     Ok(clip)
 }
 
@@ -803,7 +814,7 @@ pub(crate) fn clip_def() -> Value {
         "description": "A viewport's clipping boundary, on the paper: a closed polyline's \
                         `points`, at least 3, each `[x, y, 0]` or a polyline point with a \
                         `bulge` or an `arc_angle` and no width, or a circle's `center` and \
-                        `radius`. It encloses an area.",
+                        `radius`. It encloses an area and may cross itself without retracing an edge.",
         "oneOf": [
                 {
                     "type": "object",

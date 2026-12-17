@@ -179,6 +179,7 @@ for (const sheet of ['geometry.yaml', 'hatch.yaml', 'text.yaml', 'layout.yaml', 
 }
 cpSync(join(viewer, 'e2e', 'overlap.yaml'), join(scratch, 'overlap.yaml'));
 cpSync(join(viewer, 'e2e', 'viewport-clip.yaml'), join(scratch, 'viewport-clip.yaml'));
+writeFileSync(join(scratch, 'tint.png'), encodePng(Uint8Array.of(150, 200, 255, 255), 1, 1));
 cpSync(join(viewer, 'e2e', 'viewport-boundary.yaml'), join(scratch, 'viewport-boundary.yaml'));
 cpSync(join(viewer, 'e2e', 'ten-layouts.yaml'), join(scratch, 'ten-layouts.yaml'));
 
@@ -512,8 +513,8 @@ const checks = {
       // lines cut at a viewport's edge.
       { name: 'layout', source: 'layout.yaml', png: 'layout.yaml', dpi: 100 },
       { name: 'viewport-clip', source: 'viewport-clip.yaml', png: 'viewport-clip.yaml', dpi: 200 },
-      // Viewports clipped to a circle and to a notched polygon, cutting
-      // thick lines and a fill at their boundaries.
+      // Viewports clipped to a circle, a notched polygon and a star, cutting
+      // thick lines, a fill and an image with its own cutout at their boundaries.
       { name: 'viewport-boundary', source: 'viewport-boundary.yaml', png: 'viewport-boundary.yaml', dpi: 200 },
       // The second of a sheet's two layouts, asked for by its name.
       { name: 'layouts-Wiring', source: 'layouts.yaml', layout: 'Wiring', png: 'layouts.yaml', dpi: 100 },

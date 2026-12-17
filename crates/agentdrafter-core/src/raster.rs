@@ -106,7 +106,7 @@ fn outline_mask(view: &View, outline: &[Point2]) -> Option<Mask> {
     path.close();
     let path = path.finish()?;
     let mut mask = Mask::new(view.width, view.height)?;
-    mask.fill_path(&path, SkiaFillRule::EvenOdd, true, Transform::identity());
+    mask.fill_path(&path, SkiaFillRule::Winding, true, Transform::identity());
     Some(mask)
 }
 

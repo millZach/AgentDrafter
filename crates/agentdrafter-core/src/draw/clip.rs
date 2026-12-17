@@ -186,24 +186,32 @@ pub(crate) fn clip_polygon(contour: &[Point2], min: Point2, max: Point2) -> Vec<
     out
 }
 
-/// Whether `p` is inside the closed outline `outline`, by the even-odd
-/// rule, its edge included.
-pub(crate) fn inside_outline(p: Point2, outline: &[Point2]) -> bool {
-    if distance_to_outline(p, outline) == 0.0 {
-        return true;
-    }
-    let mut inside = false;
+/// Signed crossings of a ray to the right. Count a vertex at just
+/// one of its two edges, and reverse the sign for a downward edge.
+pub(super) fn winding(p: Point2, outline: &[Point2]) -> i32 {
+    let mut turns = 0;
     for i in 0..outline.len() {
         let a = outline[i];
         let b = outline[(i + 1) % outline.len()];
         if (a[1] > p[1]) != (b[1] > p[1]) {
             let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
             if p[0] < x {
-                inside = !inside;
+                turns += if b[1] > a[1] { 1 } else { -1 };
             }
         }
     }
-    inside
+    turns
+}
+
+/// Inside by the even-odd rule, including the edge.
+pub(crate) fn inside_outline(p: Point2, outline: &[Point2]) -> bool {
+    winding(p, outline) % 2 != 0 || distance_to_outline(p, outline) == 0.0
+}
+
+/// AutoCAD 2026 showed the twice-wound center of a star clipped with
+/// VPCLIP and left out a hole wound in opposite directions.
+pub(crate) fn inside_viewport(p: Point2, outline: &[Point2]) -> bool {
+    winding(p, outline) != 0 || distance_to_outline(p, outline) == 0.0
 }
 
 /// How far `p` is from the nearest edge of the closed outline `outline`.
@@ -234,6 +242,73 @@ fn along_a_square_edge(p: Point2, outline: &[Point2], square: &[bool], along: f6
         let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
         distance_to_outline(p, &[a, b]) <= along
     })
+}
+
+/// VPCLIP shows crossings by winding, but a segment traced twice
+/// can disappear along with the area beside it. Identify a shared span
+/// in the original segments, before arcs become chords.
+pub(crate) fn retraced_span(clip: &super::Clip) -> Option<(usize, usize)> {
+    let super::Clip::Polyline { points, .. } = clip else {
+        return None;
+    };
+    let mut edges = Vec::with_capacity(points.len());
+    for (i, point) in points.iter().enumerate() {
+        let next = &points[(i + 1) % points.len()];
+        let (a, b) = ([point.x, point.y], [next.x, next.y]);
+        if a == b {
+            continue;
+        }
+        let arc = super::polyline::arc_of(a, b, clip.bulge(i));
+        let (lo, hi) = match arc {
+            Some(c) => (c.center[0] - c.radius, c.center[0] + c.radius),
+            None => (a[0].min(b[0]), a[0].max(b[0])),
+        };
+        edges.push((lo, hi, i, a, b, arc));
+    }
+    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (at, &(_, hi, i, a, b, arc)) in edges.iter().enumerate() {
+        for &(lo, _, j, c, d, other) in &edges[at + 1..] {
+            if lo > hi {
+                break;
+            }
+            let shared = match (arc, other) {
+                (None, None) => {
+                    let axis = usize::from((b[1] - a[1]).abs() > (b[0] - a[0]).abs());
+                    let collinear = |p: Point2| {
+                        let u = (b[0] - a[0]) * (p[1] - a[1]);
+                        let v = (b[1] - a[1]) * (p[0] - a[0]);
+                        (u - v).abs() <= 4.0 * f64::EPSILON * (u.abs() + v.abs())
+                    };
+                    a[axis].min(b[axis]) < c[axis].max(d[axis])
+                        && c[axis].min(d[axis]) < a[axis].max(b[axis])
+                        && collinear(c)
+                        && collinear(d)
+                }
+                (Some(first), Some(second)) => share_arc(first, second),
+                _ => false,
+            };
+            if shared {
+                return Some((i.min(j), i.max(j)));
+            }
+        }
+    }
+    None
+}
+
+/// Compare angular intervals counterclockwise on the same circle.
+/// Meeting only at a common endpoint is allowed.
+fn share_arc(a: super::polyline::SegmentArc, b: super::polyline::SegmentArc) -> bool {
+    let roundoff = 64.0 * f64::EPSILON;
+    let near = roundoff * a.radius.max(b.radius);
+    if (a.radius - b.radius).abs() > near
+        || (a.center[0] - b.center[0]).hypot(a.center[1] - b.center[1]) > near
+    {
+        return false;
+    }
+    let first = a.start + a.sweep.min(0.0);
+    let second = b.start + b.sweep.min(0.0);
+    let offset = (second - first).rem_euclid(std::f64::consts::TAU);
+    offset < a.sweep.abs() - roundoff || offset + b.sweep.abs() > std::f64::consts::TAU + roundoff
 }
 
 /// Where along the segment from `a` to `b`, from 0 to 1, it meets the
@@ -270,7 +345,7 @@ pub(super) fn clip_run_to_outline(
     near: f64,
 ) -> Vec<Vec<Point2>> {
     if let [only] = run {
-        return if inside_outline(*only, outline) {
+        return if inside_viewport(*only, outline) {
             vec![vec![*only]]
         } else {
             Vec::new()
@@ -303,7 +378,7 @@ pub(super) fn clip_run_to_outline(
             let (p, q) = (at(piece[0]), at(piece[1]));
             let middle = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
             let kept = (p == q || !along_a_square_edge(middle, outline, square, along))
-                && (inside_outline(middle, outline)
+                && (inside_viewport(middle, outline)
                     || distance_to_outline(middle, outline) <= near);
             if kept {
                 if current.last() != Some(&p) {
@@ -402,14 +477,59 @@ fn turn(a: Point2, b: Point2, c: Point2) -> f64 {
     (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
 }
 
-/// Whether the closed outline `outline` is convex: every corner turns the
-/// same way, or not at all.
+/// A convex outline turns in one direction and rises and falls only
+/// once. The second condition excludes stars whose turns all agree.
 pub(crate) fn is_convex(outline: &[Point2]) -> bool {
     let n = outline.len();
-    let turns: Vec<f64> = (0..n)
-        .map(|i| turn(outline[i], outline[(i + 1) % n], outline[(i + 2) % n]))
-        .collect();
-    turns.iter().all(|&t| t >= 0.0) || turns.iter().all(|&t| t <= 0.0)
+    let (mut left, mut right) = (false, false);
+    let mut rising = None;
+    let mut changes = 0;
+    for i in 0..n {
+        let (a, b) = (outline[i], outline[(i + 1) % n]);
+        let t = turn(a, b, outline[(i + 2) % n]);
+        left |= t > 0.0;
+        right |= t < 0.0;
+        if a[1] != b[1] {
+            let up = b[1] > a[1];
+            if rising.replace(up).is_some_and(|last| last != up) {
+                changes += 1;
+            }
+        }
+        if left && right || changes > 2 {
+            return false;
+        }
+    }
+    true
+}
+
+/// The visible parts of a non-convex viewport, for cutting a text box
+/// to what prints. The fill outline splits crossing edges and removes
+/// edges with ink on both sides. Between successive heights those edges
+/// cannot cross, so each pair bounds a convex strip, even around holes.
+pub(crate) fn viewport_strips(outline: &[Point2]) -> Vec<[Point2; 4]> {
+    let edges = super::pick::fill_outline(super::FillRule::NonZero, &[outline.to_vec()]);
+    let mut heights: Vec<_> = edges.iter().flat_map(|(a, b)| [a[1], b[1]]).collect();
+    heights.sort_by(f64::total_cmp);
+    heights.dedup();
+    let mut strips = Vec::new();
+    let mut sides = Vec::new();
+    for band in heights.windows(2) {
+        let (lo, hi) = (band[0], band[1]);
+        let mid = lo + (hi - lo) * 0.5;
+        sides.clear();
+        for &(a, b) in &edges {
+            if (a[1] > mid) == (b[1] > mid) {
+                continue;
+            }
+            let x = |y| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+            sides.push((x(mid), [x(lo), lo], [x(hi), hi]));
+        }
+        sides.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for [left, right] in sides.as_chunks::<2>().0 {
+            strips.push([left.1, right.1, right.2, left.2]);
+        }
+    }
+    strips
 }
 
 /// The closed outline `outline`, a simple polygon, cut into triangles that
@@ -455,7 +575,7 @@ pub(crate) fn triangles(outline: &[Point2]) -> Vec<[Point2; 3]> {
 /// share any point.
 pub(super) fn box_meets_outline(min: Point2, max: Point2, outline: &[Point2]) -> bool {
     let corners = [min, [max[0], min[1]], max, [min[0], max[1]]];
-    corners.iter().any(|&p| inside_outline(p, outline))
+    corners.iter().any(|&p| inside_viewport(p, outline))
         || outline.iter().any(|&p| inside(p, min, max))
         || (0..4).any(|i| {
             let (a, b) = (corners[i], corners[(i + 1) % 4]);
@@ -517,6 +637,45 @@ mod tests {
             runs,
             vec![vec![[0.0, 8.0], [2.0, 8.0]], vec![[8.0, 8.0], [10.0, 8.0]]]
         );
+    }
+
+    #[test]
+    fn winding_survives_a_crossing_and_cancels_in_an_oppositely_wound_loop() {
+        let star = [
+            [150., 175.],
+            [191., 48.],
+            [82., 127.],
+            [218., 127.],
+            [109., 48.],
+        ];
+        let hole = [
+            [80., 50.],
+            [220., 50.],
+            [220., 160.],
+            [80., 160.],
+            [90., 40.],
+            [105., 140.],
+            [190., 140.],
+            [190., 60.],
+        ];
+        for (outline, center) in [(star.as_slice(), true), (hole.as_slice(), false)] {
+            for points in [outline.to_vec(), outline.iter().copied().rev().collect()] {
+                assert!(!is_convex(&points));
+                assert_eq!(inside_viewport([150., 105.], &points), center);
+                let cut = viewport_strips(&points);
+                for y in (44..175).step_by(4) {
+                    for x in (80..221).step_by(4) {
+                        let p = [f64::from(x) + 0.25, f64::from(y) + 0.25];
+                        let seen = cut.iter().any(|t| inside_outline(p, t));
+                        assert_eq!(
+                            seen,
+                            inside_viewport(p, &points),
+                            "point {p:?} in {points:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

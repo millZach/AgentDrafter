@@ -441,7 +441,7 @@ fn drawing(
                         let (x, y) = page.at(p);
                         content.line_to(x, y);
                     }
-                    content.close_path().clip_even_odd().end_path();
+                    content.close_path().clip_nonzero().end_path();
                 }
                 (Some(clip), _) => {
                     let (x0, y0) = page.at(clip.min);

@@ -557,6 +557,100 @@ fn texts_on_texts(test: &str, text: &str) -> Vec<f64> {
         .collect()
 }
 
+// AutoCAD 2026 accepted these closed polylines with VPCLIP. A line
+// shows through the middle of the star, where the boundary winds twice.
+const STAR: &str = "[[150, 175, 0], [191, 48, 0], [82, 127, 0], [218, 127, 0], [109, 48, 0]]";
+
+#[test]
+fn crossing_boundaries_show_the_same_ink_for_drawing_and_picking() {
+    let sheet = |points: &str, y| {
+        format!(
+            "units: mm
+paper: ISO A4 landscape
+layout: {{name: A}}
+objects:
+  - solid: {{corners: [[50, 20, 0], [250, 20, 0], [250, 190, 0], [50, 190, 0]]}}
+  - line: {{from: [50, 105, 0], to: [250, 105, 0]}}
+  - viewport: {{clip: {{points: {points}}}, view_center: [150, {y}, 0], scale: 1}}
+"
+        )
+    };
+    let dir = scratch("crossing-boundaries");
+    let star = drawn(&sheet_at(&dir, &sheet(STAR, 111.5)), None).display_list;
+    let pick =
+        |list: &agentdrafter_core::DisplayList, at| agentdrafter_core::pick(list, at, 0.1, 1.0);
+    assert_eq!(pick(&star, [150.0, 105.0]), Some(1), "line in the center");
+    assert_eq!(pick(&star, [150.0, 109.0]), Some(0), "fill in the center");
+    assert_eq!(pick(&star, [150.0, 150.0]), Some(0), "top point");
+    assert_eq!(pick(&star, [90.0, 150.0]), None, "outside the star");
+
+    let bow = "[[80, 50, 0], [220, 160, 0], [80, 160, 0], [220, 50, 0]]";
+    let tie = drawn(&sheet_at(&dir, &sheet(bow, 105.0)), None).display_list;
+    for y in [70.0, 140.0] {
+        assert_eq!(pick(&tie, [150.0, y]), Some(0));
+    }
+    assert_eq!(pick(&tie, [100.0, 95.0]), None);
+}
+
+#[test]
+fn a_clipped_image_is_picked_only_where_it_shows_in_the_star() {
+    let dir = scratch("crossing-image");
+    image::RgbImage::new(2, 2)
+        .save(dir.join("tint.png"))
+        .unwrap();
+    let sheet = format!("units: mm
+paper: ISO A4 landscape
+layout: {{name: A}}
+image_frame: off
+objects:
+  - image: {{path: tint.png, position: [50, 10, 0], width: 200, clip: [[145, 100, 0], [155, 100, 0], [155, 110, 0], [145, 110, 0]], clip_inverted: true}}
+  - viewport: {{clip: {{points: {STAR}}}, view_center: [150, 111.5, 0], scale: 1}}
+");
+    let star = drawn(&sheet_at(&dir, &sheet), None).display_list;
+    let hit = |at| agentdrafter_core::pick(&star, at, 0.1, 1.0);
+    assert_eq!(hit([150., 105.]), None, "image cutout");
+    assert_eq!(hit([150., 115.]), Some(0), "twice-wound region");
+    assert_eq!(hit([90., 150.]), None, "outside the viewport");
+}
+
+#[test]
+fn a_self_crossing_viewport_checks_only_the_visible_parts_of_text() {
+    // Long model-space text passes through both edges and the center.
+    // The paper text sits on it only inside the star.
+    let sheet = |at| {
+        format!(
+            "units: mm
+paper: ISO A4 landscape
+layout: {{name: A}}
+objects:
+  - text: {{contents: MMMMMMMMMMMMMMMMMMMM, position: [70, 103, 0], height: 10}}
+  - viewport: {{clip: {{points: {STAR}}}, view_center: [150, 111.5, 0], scale: 1}}
+  - text: {{space: paper, contents: M, position: [{at}, 105, 0], height: 4}}
+"
+        )
+    };
+    assert_eq!(texts_on_texts("star-center", &sheet(148)).len(), 1);
+    assert!(texts_on_texts("star-outside", &sheet(89)).is_empty());
+}
+
+#[test]
+fn a_viewport_cannot_retrace_a_span_of_its_boundary() {
+    for points in [
+        "[[0,0,0], [10,0,0], [10,10,0], [0,10,0], [0,0,0], [5,0,0], [1,2,0]]",
+        "[[0,0,0], [10,0,0], [5,0,0], [5,5,0]]",
+        "[{point: [0,0,0], bulge: 1}, {point: [10,0,0], bulge: -1}, [0,0,0], [0,5,0]]",
+    ] {
+        let sheet = format!("units: mm\npaper: ISO A4 landscape\nlayout: {{name: A}}\nobjects:\n  - viewport: {{clip: {{points: {points}}}, view_center: [0,0,0], scale: 1}}\n");
+        let error = parse_sheet_description(&sheet).unwrap_err();
+        assert_eq!(error.code, ErrorCode::BadValue);
+        assert_eq!(
+            error.field.as_deref(),
+            Some("objects[0].viewport.clip.points")
+        );
+        assert!(error.message.contains("retrace"), "{}", error.message);
+    }
+}
+
 #[test]
 fn a_notch_whose_edges_cross_a_text_cuts_it_though_its_corners_are_inside() {
     // Six Ms reach from one arm of the U across its notch to the other:
