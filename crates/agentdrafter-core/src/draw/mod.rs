@@ -1072,18 +1072,23 @@ impl<'a> Drawer<'a> {
             );
             return;
         }
-        let shown = self.shown(object.layer());
+        let frame;
+        let (layer, properties) = match object {
+            Object::Viewport(view) => {
+                frame = view.frame_style();
+                (frame.0, &frame.1)
+            }
+            _ => (object.layer(), object.properties()),
+        };
+        let shown = self.shown(layer);
         if shown == Shown::Hidden {
             return;
         }
-        let mut pen = self.pen(object.layer(), object.properties(), None);
-        if let Object::Viewport(viewport) = object {
-            // AutoCAD 2026 plotted a viewport's frame as its thinnest line,
-            // in its colour, whatever its own lineweight or its layer's; a
-            // clipped viewport's boundary it plotted with its pen.
-            if viewport.clip.is_none() {
-                pen.lineweight = 0.0;
-            }
+        let mut pen = self.pen(layer, properties, None);
+        // AutoCAD 2026 plots a rectangular viewport's frame as a hairline.
+        // An actual clipping object plots at its own lineweight.
+        if matches!(object, Object::Viewport(view) if view.clip.is_none()) {
+            pen.lineweight = 0.0;
         }
         let scaled_owned: Option<Object> = if inv != 1.0 {
             match object {
@@ -1462,11 +1467,11 @@ impl<'a> Drawer<'a> {
                     true,
                     viewport.layer.clone(),
                 )),
-                Some(Clip::Polyline { points, bulges }) => flat_polyline(&Polyline {
+                Some(Clip::Polyline { points, bulges, .. }) => flat_polyline(&Polyline {
                     bulges: bulges.clone(),
                     ..Polyline::through(points.clone(), true, viewport.layer.clone())
                 }),
-                Some(Clip::Circle { center, radius }) => stroke(linetype::along(
+                Some(Clip::Circle { center, radius, .. }) => stroke(linetype::along(
                     &path(curves::circle(flat(*center), *radius, tolerance)),
                     pattern,
                     true,

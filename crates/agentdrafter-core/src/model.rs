@@ -57,7 +57,7 @@ pub use extra::{
 pub use field::{FieldItem, FieldKind, TextField, DEFAULT_FIELD_TEMPLATE, UNEVALUATED_FIELD};
 pub use group::Group;
 pub use hatch::{Hatch, HatchEdge, HatchLoop, HatchPattern, HatchPatternLine, SOLID};
-pub use layout::{Clip, Layout, Viewport};
+pub use layout::{Clip, ClipStyle, Layout, Viewport};
 pub use leader::{
     Arrowhead, LaidContent, LaidMLeader, Leader, LeaderAnnotation, LeaderAttachment, MLeader,
     MLeaderBlock, MLeaderContent, MLeaderStyle, MLeaderText, MTextBox, STANDARD_MLEADER_STYLE,
@@ -1252,7 +1252,11 @@ impl Sheet {
             .objects
             .iter()
             .chain(self.blocks.iter().flat_map(|b| b.objects.iter()))
-            .any(|o| matches!(o.properties().plot_style, ObjectPlotStyle::Named(_)))
+            .any(|o| {
+                matches!(o.properties().plot_style, ObjectPlotStyle::Named(_))
+                    || matches!(o, Object::Viewport(v) if v.clip.as_ref().is_some_and(|clip|
+                        matches!(clip.style().plot_style, Some(ObjectPlotStyle::Named(_)))))
+            })
         {
             return true;
         }

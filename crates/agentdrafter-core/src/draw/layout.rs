@@ -78,7 +78,7 @@ pub(super) fn draw(drawer: &Drawer, tolerance: f64, list: &mut DisplayList) {
 /// boundary's own straight segments running across or up the paper.
 pub(super) fn outline(clip: &Clip, tolerance: f64) -> (Vec<Point2>, Vec<bool>) {
     let (mut out, mut square): (Vec<Point2>, Vec<bool>) = match clip {
-        Clip::Circle { center, radius } => {
+        Clip::Circle { center, radius, .. } => {
             let out = curves::circle([center.x, center.y], *radius, tolerance);
             let square = vec![false; out.len()];
             (out, square)

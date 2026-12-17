@@ -10,7 +10,7 @@ use super::{
 };
 use crate::description::SheetRecord;
 use crate::dwg::{PageSetup, PLOTTER, PLOT_STYLE};
-use crate::model::{Clip, Paper, Point3, Sheet};
+use crate::model::{Clip, Paper, Point3, Properties, Sheet};
 use crate::text::placement::SheetFonts;
 use crate::units::Unit;
 
@@ -99,6 +99,10 @@ pub struct ViewportFound {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub frozen_layers: Vec<String>,
     pub layer: String,
+    /// The viewport's own pen, inherited by any omitted settings on its
+    /// boundary. Default values are omitted as for the sheet's objects.
+    #[serde(flatten)]
+    pub properties: Properties,
     /// The part of model space it shows: its lower left and upper right
     /// corners in model space.
     pub view: [[f64; 2]; 2],
@@ -426,6 +430,7 @@ fn sheet_layout(
             clip: v.clip.clone(),
             frozen_layers: v.frozen_layers.clone(),
             layer: v.layer.clone(),
+            properties: v.properties.clone(),
             view: v.view(),
         })
         .collect();

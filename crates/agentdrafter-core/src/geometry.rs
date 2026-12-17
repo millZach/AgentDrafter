@@ -89,10 +89,10 @@ impl Chain {
 /// A clipped viewport's boundary, as the closed polyline or the circle it
 /// is drawn as.
 fn clip_boundary(viewport: &crate::model::Viewport) -> Object {
-    let layer = viewport.layer.clone();
-    let properties = viewport.properties.clone();
+    let (layer, properties) = viewport.frame_style();
+    let layer = layer.to_owned();
     match viewport.clip.as_ref() {
-        Some(crate::model::Clip::Circle { center, radius }) => {
+        Some(crate::model::Clip::Circle { center, radius, .. }) => {
             Object::Circle(crate::model::Circle {
                 center: *center,
                 radius: *radius,
@@ -100,7 +100,7 @@ fn clip_boundary(viewport: &crate::model::Viewport) -> Object {
                 properties,
             })
         }
-        Some(crate::model::Clip::Polyline { points, bulges }) => {
+        Some(crate::model::Clip::Polyline { points, bulges, .. }) => {
             Object::Polyline(crate::model::Polyline {
                 points: points.clone(),
                 bulges: bulges.clone(),

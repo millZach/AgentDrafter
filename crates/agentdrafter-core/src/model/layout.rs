@@ -18,7 +18,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{is_false, layer_zero, Paper, Point3, Properties};
+use super::{
+    is_false, layer_zero, ObjectColor, ObjectLinetype, ObjectLineweight, ObjectPlotStyle,
+    ObjectTransparency, Paper, Point3, Properties,
+};
 use crate::units::Unit;
 
 /// A paper-space layout a sheet is drawn in, as AutoCAD's layout tab holds
@@ -122,6 +125,27 @@ pub(crate) struct DwgExtraLayout {
     pub setup: DwgLayoutSetup,
 }
 
+/// The clipping object's overrides. An omitted property takes the
+/// viewport's value. An explicit `ByLayer` takes the boundary layer's
+/// value, even when the viewport has its own pen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClipStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ObjectColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linetype: Option<ObjectLinetype>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineweight: Option<ObjectLineweight>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linetype_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plot_style: Option<ObjectPlotStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transparency: Option<ObjectTransparency>,
+}
+
 /// The boundary a viewport is clipped to instead of its rectangle, on the
 /// paper, as AutoCAD's VPCLIP and MVIEW's Object and Polygonal options
 /// clip one: model space shows inside it alone, and it is the viewport's
@@ -137,12 +161,26 @@ pub enum Clip {
         /// a polyline's; empty when every segment is straight.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         bulges: Vec<f64>,
+        #[serde(flatten)]
+        style: ClipStyle,
     },
     /// A circle.
-    Circle { center: Point3, radius: f64 },
+    Circle {
+        center: Point3,
+        radius: f64,
+        #[serde(flatten)]
+        style: ClipStyle,
+    },
 }
 
 impl Clip {
+    /// Layer and pen overrides for the paper-space boundary.
+    pub fn style(&self) -> &ClipStyle {
+        match self {
+            Self::Polyline { style, .. } | Self::Circle { style, .. } => style,
+        }
+    }
+
     /// The bulge of the segment that starts at point `i`.
     pub fn bulge(&self, i: usize) -> f64 {
         match self {
@@ -155,7 +193,7 @@ impl Clip {
     /// right corners, an arc's farthest reach among it.
     pub fn bounds(&self) -> [[f64; 2]; 2] {
         match self {
-            Clip::Circle { center, radius } => [
+            Clip::Circle { center, radius, .. } => [
                 [center.x - radius, center.y - radius],
                 [center.x + radius, center.y + radius],
             ],
@@ -182,17 +220,16 @@ impl Clip {
 
     /// The boundary moved by `by` on the paper.
     pub fn moved(&self, by: [f64; 2]) -> Clip {
-        let shift = |p: &Point3| Point3::new(p.x + by[0], p.y + by[1], p.z);
-        match self {
-            Clip::Polyline { points, bulges } => Clip::Polyline {
-                points: points.iter().map(shift).collect(),
-                bulges: bulges.clone(),
-            },
-            Clip::Circle { center, radius } => Clip::Circle {
-                center: shift(center),
-                radius: *radius,
-            },
+        let mut moved = self.clone();
+        let shift = |p: &mut Point3| {
+            p.x += by[0];
+            p.y += by[1];
+        };
+        match &mut moved {
+            Clip::Polyline { points, .. } => points.iter_mut().for_each(shift),
+            Clip::Circle { center, .. } => shift(center),
         }
+        moved
     }
 }
 
@@ -238,7 +275,7 @@ fn arc_reach(a: [f64; 2], b: [f64; 2], bulge: f64) -> Vec<[f64; 2]> {
 
 /// A rectangular window on the paper that shows model space, at a scale,
 /// centred on a model point, as AutoCAD's MVIEW makes one. It sits in
-/// paper space, and its frame draws there with its layer's pen.
+/// paper space, where its clipping boundary can have its own pen.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Viewport {
     /// The middle of the window, on the paper. Its `z` is 0.
@@ -286,6 +323,29 @@ pub struct Viewport {
 }
 
 impl Viewport {
+    /// The layer and pen of the visible frame, independent of the viewport
+    /// entity when VPCLIP has retained the clipping object's own properties.
+    pub fn frame_style(&self) -> (&str, Properties) {
+        let Some(clip) = &self.clip else {
+            return (&self.layer, self.properties.clone());
+        };
+        let style = clip.style();
+        let base = &self.properties;
+        let properties = Properties {
+            color: style.color.unwrap_or(base.color),
+            linetype: style.linetype.as_ref().unwrap_or(&base.linetype).clone(),
+            lineweight: style.lineweight.unwrap_or(base.lineweight),
+            linetype_scale: style.linetype_scale.unwrap_or(base.linetype_scale),
+            plot_style: style
+                .plot_style
+                .as_ref()
+                .unwrap_or(&base.plot_style)
+                .clone(),
+            transparency: style.transparency.unwrap_or(base.transparency),
+        };
+        (style.layer.as_deref().unwrap_or(&self.layer), properties)
+    }
+
     /// The window's lower left and upper right corners on the paper.
     pub fn corners(&self) -> [[f64; 2]; 2] {
         let (w, h) = (self.width / 2.0, self.height / 2.0);
@@ -558,6 +618,7 @@ mod tests {
             properties: Properties::default(),
         };
         let clip = Clip::Polyline {
+            style: Default::default(),
             points: [[30.0, 60.0], [190.0, 60.0], [190.0, 240.0], [30.0, 240.0]]
                 .map(|[x, y]| Point3::new(x, y, 0.0))
                 .to_vec(),
@@ -570,6 +631,7 @@ mod tests {
         assert_eq!(clipped.view_center, Point3::new(540.0, 300.0, 0.0));
         assert_eq!(clipped.view_height(), 720.0);
         let circle = Clip::Circle {
+            style: Default::default(),
             center: Point3::new(330.0, 250.0, 0.0),
             radius: 30.0,
         };

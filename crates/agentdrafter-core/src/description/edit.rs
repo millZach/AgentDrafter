@@ -1159,11 +1159,7 @@ impl RecordFile {
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .filter(|(_, item)| {
-                object_parts(item)
-                    .1
-                    .is_some_and(|keys| scalar_of(keys, key) == Some(value))
-            })
+            .filter(|(_, item)| uses_value(item, key, value))
             .map(|(i, _)| listed[i].id.clone())
             .collect()
     }
@@ -1176,6 +1172,31 @@ impl RecordFile {
             .1
             .and_then(|keys| scalar_of(keys, key))
             .map(str::to_owned)
+    }
+
+    /// A clipped viewport's separate layer, for checking the layer lock.
+    /// A change to individual keys affects the boundary only if it replaces
+    /// the clip or changes a pen setting the boundary inherits.
+    pub(crate) fn clip_layer(
+        &self,
+        list: ObjectList,
+        index: usize,
+        set: Option<&Map<String, Value>>,
+    ) -> Option<String> {
+        let viewport = mapping_entry(self.items(list)?.get(index)?, "viewport")?;
+        let clip = mapping_entry(viewport, "clip")?;
+        let Kind::Mapping(keys) = &clip.kind else {
+            return None;
+        };
+        if let Some(set) = set {
+            let inherits = super::layers::PROPERTY_KEYS.iter().any(|&key| {
+                set.contains_key(key) && mapping_entry(clip, key).is_none_or(Node::is_bare_null)
+            });
+            if !set.contains_key("clip") && !inherits {
+                return None;
+            }
+        }
+        scalar_of(keys, "layer").map(str::to_owned)
     }
 
     /// The IDs in its file of each object of `list` whose list `key` holds
@@ -1257,11 +1278,7 @@ impl RecordFile {
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .filter(|(_, item)| {
-                object_parts(item)
-                    .1
-                    .is_some_and(|keys| scalar_of(keys, key) == Some(from))
-            })
+            .filter(|(_, item)| uses_value(item, key, from))
             .map(|(i, _)| i)
             .collect();
         if users.is_empty() {
@@ -1269,14 +1286,27 @@ impl RecordFile {
         }
         self.state(list);
         for &index in &users {
+            let mut changed = Vec::new();
             if let Ok(items) = self.items_mut(list) {
                 if let Some(keys) = object_keys_mut(&mut items[index]) {
-                    for k in keys.iter_mut().filter(|k| k.key == key) {
-                        k.value = Node::scalar(to.to_owned());
+                    for entry in keys {
+                        if entry.key == key
+                            && matches!(&entry.value.kind, Kind::Scalar(v) if v == from)
+                        {
+                            entry.value = Node::scalar(to);
+                            changed.push(key.to_owned());
+                        } else if entry.key == "clip" {
+                            if let Some(value) = mapping_entry_mut(&mut entry.value, key) {
+                                if matches!(&value.kind, Kind::Scalar(v) if v == from) {
+                                    *value = Node::scalar(to);
+                                    changed.push("clip".to_owned());
+                                }
+                            }
+                        }
                     }
                 }
             }
-            self.touch(list, index, operation, Touch::Keys(vec![key.to_owned()]));
+            self.touch(list, index, operation, Touch::Keys(changed));
         }
         users.len()
     }
@@ -4336,6 +4366,18 @@ fn scalar_of<'a>(keys: &'a [Entry], key: &str) -> Option<&'a str> {
             Kind::Scalar(text) => Some(text.as_str()),
             _ => None,
         })
+}
+
+/// A table entry used directly on an object or on a viewport's clipping
+/// boundary. A viewport counts once even if both entities use that name.
+fn uses_value(item: &Node, key: &str, name: &str) -> bool {
+    let (kind, Some(keys)) = object_parts(item) else {
+        return false;
+    };
+    scalar_of(keys, key) == Some(name) || (kind == Some("viewport") && keys.iter().any(|entry| {
+        entry.key == "clip"
+            && matches!(&entry.value.kind, Kind::Mapping(clip) if scalar_of(clip,key) == Some(name))
+    }))
 }
 
 /// The name of the row's value a template puts at `node`, if it is

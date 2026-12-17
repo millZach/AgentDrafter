@@ -15,7 +15,7 @@ use super::schema::{POSITIVE_NUMBER, TEXT_TYPES};
 use super::strict_yaml::Node;
 use super::{angle, at, bad_value, boolean, length, point, scalar, Fields};
 use crate::error::{Error, ErrorCode};
-use crate::model::{Clip, Layer, Paper, Point3, Viewport};
+use crate::model::{Clip, ClipStyle, Layer, Linetype, Paper, Point3, Viewport};
 use crate::units::{parse_length, LengthError, Unit};
 
 /// The key a sheet description or template declares its layout under.
@@ -61,10 +61,6 @@ pub(crate) const VIEWPORT_KEYS: [&str; 18] = [
     "plot_style",
     "transparency",
 ];
-
-/// The keys a viewport's clipping boundary takes: a closed polyline's
-/// points, or a circle's centre and radius.
-pub(crate) const CLIP_KEYS: [&str; 3] = ["points", "center", "radius"];
 
 /// The keys of a viewport's window, which a clipped viewport takes from
 /// its boundary instead.
@@ -389,12 +385,18 @@ fn no_layout(fields: &Fields, what: &str) -> Error {
 /// A viewport on its layer. The caller resolves frozen layers against the full drawing.
 pub(super) fn viewport(
     fields: &Fields,
-    units: Unit,
     layer: String,
-    declared_scales: &[crate::model::AnnotationScale],
+    tables: &super::objects::Tables,
 ) -> Result<Viewport, Error> {
+    let units = tables.units;
     let clip = match fields.get("clip") {
-        Some(node) => Some(clip(node, &fields.path_of("clip"), units)?),
+        Some(node) => Some(clip(
+            node,
+            &fields.path_of("clip"),
+            units,
+            tables.layers,
+            tables.linetypes,
+        )?),
         None => None,
     };
     let (center, width, height) = match &clip {
@@ -446,7 +448,7 @@ pub(super) fn viewport(
         Some(node) => Some(super::annotation_scale::resolve_scale_name(
             node,
             &fields.path_of(super::annotation_scale::ANNOTATION_SCALE_KEY),
-            declared_scales,
+            tables.annotation_scales,
         )?),
         None => None,
     };
@@ -523,13 +525,36 @@ pub(super) fn parse_view_direction(
 
 /// A viewport's clipping boundary: `{points: [...]}`, a closed polyline's
 /// points, or `{center: [x, y, 0], radius: r}`, a circle, on the paper.
-pub(super) fn clip(node: &Node, path: &str, units: Unit) -> Result<Clip, Error> {
+fn clip(
+    node: &Node,
+    path: &str,
+    units: Unit,
+    layers: &[Layer],
+    linetypes: &[Linetype],
+) -> Result<Clip, Error> {
+    let mut keys = vec!["points", "center", "radius", "layer"];
+    keys.extend(super::layers::PROPERTY_KEYS);
     let fields = Fields::of(
         node,
         path,
-        &CLIP_KEYS,
+        &keys,
         "a clipping boundary, `{points: [...]}` or `{center: [x, y, 0], radius: r}`",
     )?;
+    let pen = super::layers::properties(&fields, linetypes)?;
+    // Keep an explicit ByLayer distinct from a missing key. Only the
+    // latter inherits a value set directly on the viewport.
+    let style = ClipStyle {
+        layer: fields
+            .text("layer")
+            .map(|n| super::layers::layer_name(n, &fields.path_of("layer"), layers))
+            .transpose()?,
+        color: fields.get("color").map(|_| pen.color),
+        linetype: fields.text("linetype").map(|_| pen.linetype),
+        lineweight: fields.get("lineweight").map(|_| pen.lineweight),
+        linetype_scale: fields.get("linetype_scale").map(|_| pen.linetype_scale),
+        plot_style: fields.get("plot_style").map(|_| pen.plot_style),
+        transparency: fields.get("transparency").map(|_| pen.transparency),
+    };
     let clip =
         match (fields.get("points"), fields.get("center")) {
             (Some(points), None) => {
@@ -543,12 +568,20 @@ pub(super) fn clip(node: &Node, path: &str, units: Unit) -> Result<Clip, Error> 
                 }
                 let (points, bulges) =
                     super::polyline::clip_points(points, &fields.path_of("points"), units)?;
-                Clip::Polyline { points, bulges }
+                Clip::Polyline {
+                    points,
+                    bulges,
+                    style,
+                }
             }
             (None, Some(_)) => {
                 let center = flat_point(&fields, "center", units)?;
                 let radius = positive(&fields, "radius", units, "a clipping circle's radius")?;
-                Clip::Circle { center, radius }
+                Clip::Circle {
+                    center,
+                    radius,
+                    style,
+                }
             }
             (Some(_), Some(center)) => return Err(bad_value(
                 center,
@@ -593,8 +626,17 @@ pub(super) fn clip(node: &Node, path: &str, units: Unit) -> Result<Clip, Error> 
 
 /// The clipping boundary a clip_viewport sends, as JSON, read as a
 /// viewport's `clip` is.
-pub(crate) fn clip_from(value: &serde_json::Value, units: Unit) -> Result<Clip, Error> {
-    clip(&super::edit::node_of(value), "clip", units)
+pub(crate) fn clip_from(
+    value: &serde_json::Value,
+    sheet: &crate::model::Sheet,
+) -> Result<Clip, Error> {
+    clip(
+        &super::edit::node_of(value),
+        "clip",
+        sheet.units,
+        &sheet.layers,
+        &sheet.linetypes,
+    )
 }
 
 /// Layers frozen in one viewport, named exactly once, in the order
@@ -808,50 +850,43 @@ pub(crate) fn viewport_space_property() -> Value {
 /// The schema of a viewport's clipping boundary: a closed polyline's
 /// points, or a circle.
 pub(crate) fn clip_def() -> Value {
-    json!({
-        "description": "A viewport's clipping boundary, on the paper: a closed polyline's \
-                        `points`, at least 3, each `[x, y, 0]` or a polyline point with a \
-                        `bulge` or an `arc_angle` and no width, or a circle's `center` and \
-                        `radius`. It encloses an area and may cross itself without retracing an edge.",
-        "oneOf": [
-                {
-                    "type": "object",
-                    "required": ["points"],
-                    "additionalProperties": false,
-                    "properties": {
-                        "points": {
-                            "type": "array",
-                            "minItems": 3,
-                            "items": {
+    let polyline = super::schema::object_def(
+        "A closed clipping polyline with no widths.",
+        &["points"],
+        json!({
+            "points": {
+                "type": "array",
+                "minItems": 3,
+                "items": {
+                    "anyOf": [
+                        { "$ref": "#/$defs/point" },
+                        {
+                            "$ref": "#/$defs/polyline_point",
+                            "not": {
                                 "anyOf": [
-                                    { "$ref": "#/$defs/point" },
-                                    {
-                                        "$ref": "#/$defs/polyline_point",
-                                        "not": {
-                                            "anyOf": [
-                                                { "required": ["start_width"] },
-                                                { "required": ["end_width"] },
-                                            ],
-                                        },
-                                    },
+                                    { "required": ["start_width"] },
+                                    { "required": ["end_width"] },
                                 ],
                             },
                         },
-                    },
+                    ],
                 },
-                {
-                    "type": "object",
-                    "required": ["center", "radius"],
-                    "additionalProperties": false,
-                    "properties": {
-                        "center": { "$ref": "#/$defs/point" },
-                        "radius": {
-                            "description": "A length more than 0.",
-                            "$ref": "#/$defs/length_more_than_0",
-                        },
-                    },
-                },
-            ],
+            },
+        }),
+    );
+    let circle = super::schema::object_def(
+        "A clipping circle.",
+        &["center", "radius"],
+        json!({
+            "center": { "$ref": "#/$defs/point" },
+            "radius": { "$ref": "#/$defs/length_more_than_0" },
+        }),
+    );
+    json!({
+        "description": "A viewport's clipping boundary on paper. The boundary encloses an area \
+                        and may cross itself without retracing an edge. Each omitted layer or pen \
+                        setting inherits the viewport's value. ByLayer uses the boundary's layer.",
+        "oneOf": [polyline, circle],
     })
 }
 
@@ -861,9 +896,9 @@ pub(crate) fn viewport_def() -> Value {
     let mut def = super::schema::object_def(
         "A window on the paper that shows model space at a scale, centred on a model point, as \
          AutoCAD's MVIEW makes one: rectangular, or clipped to a boundary, seen from above. It \
-         is in the paper space of one of the sheet's layouts, and its frame draws there with \
-         its own pen; model space draws inside it, cut at its edge, but for the layers frozen \
-         in it. Put it on a layer that does not plot to leave its frame off a PDF.",
+         sits in paper space. Its boundary can have its own layer and pen. Model space draws \
+         inside the frame except for layers frozen in this viewport. A frame on a nonprinting \
+         layer stays off the PDF.",
         &["view_center", "scale"],
         json!({
             "center": {
@@ -939,8 +974,8 @@ pub(crate) fn viewport_def() -> Value {
                                 least 3, each `[x, y, 0]` or a polyline point with a `bulge` or \
                                 an `arc_angle` and no width, or a circle's `center` and \
                                 `radius`. Model space shows inside it alone, its ink cut there, \
-                                and it is the viewport's frame, which plots with the viewport's \
-                                pen at its lineweight, as AutoCAD plots a clipping boundary. The \
+                                and it is the viewport's frame. It can have its own layer and \
+                                pen. Omitted settings inherit the viewport's values. The \
                                 viewport's window is the box round it, so a clipped viewport \
                                 takes no `center`, `width` or `height`, and `view_center` is the \
                                 model point at the middle of that box. The boundary encloses an \
