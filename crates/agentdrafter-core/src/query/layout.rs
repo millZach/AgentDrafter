@@ -5,12 +5,12 @@
 use serde::Serialize;
 
 use super::{
-    counted, measuring_drawing, units_words, written_at, Answer, Extents, LookedAt, WrittenAt,
+    counted, measuring_drawing, units_words, written_at, Answer, Extents, LookedAt, QueryFonts,
+    WrittenAt,
 };
 use crate::description::SheetRecord;
 use crate::dwg::{PageSetup, PLOTTER, PLOT_STYLE};
 use crate::model::{Clip, Paper, Point3, Sheet};
-use crate::settings::Settings;
 use crate::text::placement::SheetFonts;
 use crate::units::Unit;
 
@@ -107,14 +107,19 @@ pub struct ViewportFound {
 /// Each sheet's layout and viewports.
 pub(super) fn layout(
     sheets: &[&SheetRecord],
-    settings: &Settings,
+    query: &mut QueryFonts,
     units: Option<Unit>,
     looked: &LookedAt,
 ) -> (String, Answer) {
     let on = looked.on();
     let listed: Vec<SheetLayout> = sheets
         .iter()
-        .flat_map(|record| sheet_layouts(record, settings, units))
+        .flat_map(|record| {
+            let fonts = query.for_sheet(record);
+            let layouts = sheet_layouts(record, &fonts, units);
+            query.warnings.sheet(&record.name, &fonts.substitutions());
+            layouts
+        })
         .collect();
     let count: usize = listed.iter().map(|s| s.viewports.len()).sum();
     let one_sheet = sheets.len() == 1;
@@ -193,7 +198,7 @@ pub(super) fn layout(
 /// configured layout tabs read from a DWG.
 fn sheet_layouts(
     record: &SheetRecord,
-    settings: &Settings,
+    fonts: &SheetFonts,
     report_units: Option<Unit>,
 ) -> Vec<SheetLayout> {
     let mut entries: Vec<(usize, SheetLayout)> = record
@@ -207,7 +212,7 @@ fn sheet_layouts(
                 .map_or(layout_index, |s| s.tab_position);
             (
                 tab_position,
-                sheet_layout(record, page, layout_index, settings, report_units),
+                sheet_layout(record, page, layout_index, fonts, report_units),
             )
         })
         .collect();
@@ -291,7 +296,7 @@ fn sheet_layout(
     record: &SheetRecord,
     sheet: &Sheet,
     layout_index: usize,
-    settings: &Settings,
+    fonts: &SheetFonts,
     report_units: Option<Unit>,
 ) -> SheetLayout {
     let paper_space = (0..sheet.objects.len())
@@ -300,7 +305,6 @@ fn sheet_layout(
     // Model space's extents as `query extents` gives a sheet's: its objects
     // drawn on their own, a hatch's boundary and an insert's block box
     // among what they reach.
-    let fonts = SheetFonts::find(sheet, settings);
     let mut model = sheet.clone();
     model.layout = None;
     model.other_layouts.clear();
@@ -312,7 +316,7 @@ fn sheet_layout(
         .map(|(_, o)| o.clone())
         .collect();
     let model_space = model.objects.len();
-    let model_extents = measuring_drawing(&model, &fonts)
+    let model_extents = measuring_drawing(&model, fonts)
         .extents()
         .map(|b| Extents::of(&b));
     let (paper, paper_unit, page_setup) = if record.is_dwg() && sheet.layout.is_some() {

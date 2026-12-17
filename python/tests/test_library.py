@@ -67,7 +67,10 @@ class Library(unittest.TestCase):
         )
         with contextlib.chdir(self.folder):
             checked = agentdrafter.check(source="demo-set", sheets=["DEMO-001"], fonts=[])
+            extents = agentdrafter.query(source="demo-set", sheet="DEMO-001", query={"kind": "extents"})
         self.assertTrue(checked["ok"], checked)
+        self.assertTrue(extents["ok"], extents)
+        self.assertEqual(extents["warnings"], checked["warnings"])
         self.assertEqual(
             checked["warnings"],
             [{"code": "font_look_alike", "font": "romans.shx",

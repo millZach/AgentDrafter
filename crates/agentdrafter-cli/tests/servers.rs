@@ -596,6 +596,28 @@ fn a_look_alike_is_warned_of_at_the_top_of_the_reply_through_every_interface() {
             warning("romans.shx", json!(["DEMO-002"])),
         ),
         (
+            "query",
+            vec!["query", "extents", "demo-set"],
+            json!({"source": "demo-set", "query": {"kind": "extents"}}),
+            warning("romans.shx", json!(["DEMO-001", "DEMO-002", "DEMO-003"])),
+        ),
+        (
+            "query",
+            vec![
+                "query",
+                "snap",
+                "demo-set",
+                "--sheet",
+                "DEMO-001",
+                "--name",
+                "title-block",
+                "--snap",
+                "endpoint",
+            ],
+            json!({"source":"demo-set", "sheet":"DEMO-001", "query":{"kind":"snap", "name":"title-block", "snap":"endpoint"}}),
+            Value::Null,
+        ),
+        (
             "measure-text",
             vec![
                 "measure-text",

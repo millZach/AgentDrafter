@@ -9,7 +9,8 @@
 use serde::Serialize;
 
 use super::{
-    article, matched, object_named, units_words, Answer, LookedAt, Selection, SheetRecord,
+    article, matched, object_named, units_words, Answer, LookedAt, QueryFonts, Selection,
+    SheetRecord,
 };
 use crate::error::{Error, ErrorCode};
 use crate::geometry::measure::Measures;
@@ -19,7 +20,6 @@ use crate::geometry::snap::{
 use crate::geometry::{p3, ObjectRef, Reader, SnapRef};
 use crate::model::Point3;
 use crate::settings::Settings;
-use crate::text::placement::SheetFonts;
 use crate::units::Unit;
 
 /// An object a snap is of.
@@ -232,18 +232,13 @@ pub(crate) fn check_shape(request: &SnapRef, field: &str) -> Result<(), Error> {
     }
 }
 
-/// The sheet's fonts, for text's nodes and multileaders' layout.
-fn fonts_of(record: &SheetRecord, settings: &Settings) -> SheetFonts {
-    SheetFonts::find(&record.sheet, settings)
-}
-
 /// Works out `request` on `sheets`: the objects it names and the points it
 /// finds, those `which` names only. `field` is its place in the request,
 /// for an error.
 fn resolve<'a>(
     sheets: &[&'a SheetRecord],
     request: &SnapRef,
-    settings: &Settings,
+    query: &mut QueryFonts,
     field: &str,
 ) -> Result<Resolved<'a>, Error> {
     check_shape(request, field)?;
@@ -257,7 +252,7 @@ fn resolve<'a>(
         None => None,
     };
     let from = match &request.from {
-        Some(from) => Some(from_of(sheets, from, settings, &format!("{field}.from"))?),
+        Some(from) => Some(from_of(sheets, from, query, &format!("{field}.from"))?),
         None => None,
     };
     let mut resolved = Resolved {
@@ -312,7 +307,7 @@ fn resolve<'a>(
             &format!("{field}.from"),
         )?;
     }
-    let fonts = fonts_of(object.record, settings);
+    let fonts = query.for_sheet(object.record);
     let reader = Reader {
         sheet: &object.record.sheet,
         fonts: &fonts,
@@ -345,6 +340,9 @@ fn resolve<'a>(
         }
         _ => own_points(&reader, object.object(), kind),
     };
+    query
+        .warnings
+        .sheet(&object.record.name, &fonts.substitutions());
     if let Some(which) = &request.which {
         let choices: Vec<String> = named
             .iter()
@@ -459,10 +457,10 @@ fn none_words(object: &Located, kind: Option<SnapKind>, resolved: &Resolved) -> 
 fn from_of(
     sheets: &[&SheetRecord],
     request: &SnapRef,
-    settings: &Settings,
+    query: &mut QueryFonts,
     field: &str,
 ) -> Result<ResolvedFrom, Error> {
-    let resolved = resolve(sheets, request, settings, field)?;
+    let resolved = resolve(sheets, request, query, field)?;
     let missing = resolved.missing(request, field);
     let Some(object) = resolved.object.filter(|_| missing.is_empty()) else {
         // Its own object is the one to snap from.
@@ -525,7 +523,7 @@ pub(crate) fn one_point(
     let Some(kind) = request.snap else {
         return Err(no_kind(field));
     };
-    let resolved = resolve(sheets, request, settings, field)?;
+    let resolved = resolve(sheets, request, &mut QueryFonts::new(settings), field)?;
     let on = match sheets {
         [one] => format!("on sheet `{}`", one.name),
         all => format!("on the {} sheets", all.len()),
@@ -631,10 +629,10 @@ fn listed_ids(ids: &[String]) -> String {
 pub(super) fn snap(
     sheets: &[&SheetRecord],
     request: &SnapRef,
-    settings: &Settings,
+    query: &mut QueryFonts,
     looked: &LookedAt,
 ) -> Result<(String, Answer), Error> {
-    let resolved = resolve(sheets, request, settings, "query")?;
+    let resolved = resolve(sheets, request, query, "query")?;
     let missing: Vec<String> = resolved
         .missing(request, "query")
         .iter()
@@ -700,37 +698,35 @@ pub(super) fn snap(
 pub(super) fn geometry(
     sheets: &[&SheetRecord],
     selection: &Selection,
-    settings: &Settings,
+    query: &mut QueryFonts,
     units: Option<Unit>,
     looked: &LookedAt,
 ) -> (String, Answer) {
-    let mut fonts: Vec<(String, SheetFonts)> = Vec::new();
-    let objects: Vec<ObjectGeometry> = matched(sheets, selection, settings)
-        .map(|m| {
+    let mut objects = Vec::new();
+    for &record in sheets {
+        let mut fonts = None;
+        for m in matched(record, selection, query, false) {
             let located = Located {
-                record: m.record,
+                record,
                 index: m.index,
             };
-            if !fonts.iter().any(|(name, _)| *name == m.record.name) {
-                fonts.push((m.record.name.clone(), fonts_of(m.record, settings)));
-            }
-            let (_, sheet_fonts) = fonts
-                .iter()
-                .find(|(name, _)| *name == m.record.name)
-                .expect("the sheet's fonts");
+            let sheet_fonts = fonts.get_or_insert_with(|| query.for_sheet(record));
             let reader = Reader {
-                sheet: &m.record.sheet,
+                sheet: &record.sheet,
                 fonts: sheet_fonts,
             };
             let object = located.object();
             let measures = reader.measures(object);
-            ObjectGeometry {
+            objects.push(ObjectGeometry {
                 object: located.described(),
                 without: measures.without(object),
                 measures,
-            }
-        })
-        .collect();
+            });
+        }
+        if let Some(fonts) = fonts {
+            query.warnings.sheet(&record.name, &fonts.substitutions());
+        }
+    }
     let count = objects.len();
     let message = match objects.as_slice() {
         [one] => {

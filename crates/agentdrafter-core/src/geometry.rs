@@ -530,12 +530,25 @@ impl<'a> Reader<'a> {
     /// object of the sheet: endpoint, midpoint, centre, quadrant, insertion
     /// and node, an insert's in its block too.
     pub(crate) fn own_snaps(&self, object: &Object) -> Vec<OwnSnap> {
+        self.own_snaps_for(object, None)
+    }
+
+    // Don't measure a text node or a multileader's text placement to
+    // answer a different snap, even inside a nested block.
+    fn own_snaps_for(&self, object: &Object, wanted: Option<SnapKind>) -> Vec<OwnSnap> {
         let mut out = Vec::new();
-        self.own_snaps_into(object, &Chain::default(), "", &mut out);
+        self.own_snaps_into(object, &Chain::default(), "", wanted, &mut out);
         out
     }
 
-    fn own_snaps_into(&self, object: &Object, chain: &Chain, path: &str, out: &mut Vec<OwnSnap>) {
+    fn own_snaps_into(
+        &self,
+        object: &Object,
+        chain: &Chain,
+        path: &str,
+        wanted: Option<SnapKind>,
+        out: &mut Vec<OwnSnap>,
+    ) {
         let mut add = |kind: SnapKind, leaf: &str, at: P3| {
             out.push(OwnSnap {
                 kind,
@@ -578,10 +591,10 @@ impl<'a> Reader<'a> {
                                     contents: value.to_owned(),
                                     ..crate::model::block::definition_text(definition)
                                 };
-                                (self.text_snaps(&in_block), &inner)
+                                (self.text_snaps(&in_block, wanted), &inner)
                             } else {
                                 let text = attribute_text(insert, block, definition, value);
-                                (self.text_snaps(&text), chain)
+                                (self.text_snaps(&text, wanted), chain)
                             };
                             for (kind, at) in snaps {
                                 out.push(OwnSnap {
@@ -592,12 +605,12 @@ impl<'a> Reader<'a> {
                                 });
                             }
                         }
-                        _ => self.own_snaps_into(object, &inner, &here, out),
+                        _ => self.own_snaps_into(object, &inner, &here, wanted, out),
                     }
                 }
             }
             _ => {
-                for (kind, leaf, at) in self.local_snaps(object) {
+                for (kind, leaf, at) in self.local_snaps(object, wanted) {
                     add(kind, &leaf, at);
                 }
             }
@@ -607,9 +620,13 @@ impl<'a> Reader<'a> {
     /// The insertion point and node of a single line of text: its position,
     /// and, when it is justified other than left, where its baseline
     /// starts, the point AutoCAD 2026's node snap found on justified text.
-    fn text_snaps(&self, text: &crate::text::Text) -> Vec<(SnapKind, P3)> {
+    fn text_snaps(
+        &self,
+        text: &crate::text::Text,
+        wanted: Option<SnapKind>,
+    ) -> Vec<(SnapKind, P3)> {
         let mut snaps = vec![(SnapKind::Insertion, p3(text.position))];
-        if text.justify != Justify::Left {
+        if text.justify != Justify::Left && wanted.is_none_or(|k| k == SnapKind::Node) {
             snaps.push((SnapKind::Node, p3(self.fonts.start(text))));
         }
         snaps
@@ -617,7 +634,11 @@ impl<'a> Reader<'a> {
 
     /// The snaps of an object other than an insert, in its own coordinates:
     /// each kind, the point's name in the object, and where it is.
-    fn local_snaps(&self, object: &Object) -> Vec<(SnapKind, String, P3)> {
+    fn local_snaps(
+        &self,
+        object: &Object,
+        wanted: Option<SnapKind>,
+    ) -> Vec<(SnapKind, String, P3)> {
         use SnapKind::{Center, Endpoint, Insertion, Midpoint, Node, Quadrant};
         let mut out: Vec<(SnapKind, String, P3)> = Vec::new();
         let named = |key: &str, points: &[Point3]| -> Vec<(String, P3)> {
@@ -883,7 +904,7 @@ impl<'a> Reader<'a> {
             // A clipped viewport's are its boundary's, as a closed
             // polyline's or a circle's.
             Object::Viewport(viewport) if viewport.clip.is_some() => {
-                out.extend(self.local_snaps(&clip_boundary(viewport)));
+                out.extend(self.local_snaps(&clip_boundary(viewport), wanted));
             }
             // A viewport's frame's corners, from its lower left corner
             // anticlockwise, the middles of its sides and its middle.
@@ -897,13 +918,13 @@ impl<'a> Reader<'a> {
                 out.push((Center, String::new(), p3(viewport.center)));
             }
             Object::Text(text) => {
-                for (kind, at) in self.text_snaps(text) {
+                for (kind, at) in self.text_snaps(text, wanted) {
                     out.push((kind, String::new(), at));
                 }
             }
             Object::AttributeDefinition(definition) => {
                 let text = definition_text(definition);
-                for (kind, at) in self.text_snaps(&text) {
+                for (kind, at) in self.text_snaps(&text, wanted) {
                     out.push((kind, String::new(), at));
                 }
             }
@@ -940,8 +961,14 @@ impl<'a> Reader<'a> {
                     .sheet
                     .mleader_style(&mleader.mleader_style)
                     .unwrap_or_else(|| MLeaderStyle::standard(self.sheet.units));
-                let fonts = self.fonts;
-                let laid = mleader.laid_out(&style, &|t| mtext_box(t, fonts), &self.sheet.blocks);
+                let measure = |t: &crate::text::MText| {
+                    if wanted.is_none_or(|k| k == Insertion) {
+                        mtext_box(t, self.fonts)
+                    } else {
+                        Default::default()
+                    }
+                };
+                let laid = mleader.laid_out(&style, &measure, &self.sheet.blocks);
                 for (i, line) in laid.lines.iter().enumerate() {
                     for (j, &p) in line.iter().enumerate() {
                         out.push((Endpoint, format!("leaders[{i}][{j}]"), p3(p)));

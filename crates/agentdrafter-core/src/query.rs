@@ -39,6 +39,7 @@ use crate::settings::Settings;
 use crate::text::fonts::FontSubstitution;
 use crate::text::placement::SheetFonts;
 use crate::units::Unit;
+use crate::warning::Warnings;
 
 mod layout;
 pub(crate) mod snap;
@@ -314,6 +315,9 @@ pub struct QueryReport {
     /// records as they are.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inconsistent: Option<crate::change::Inconsistent>,
+    /// The look-alikes this answer relied on, grouped by font for the reply.
+    #[serde(skip)]
+    pub(crate) warnings: Warnings,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -683,6 +687,28 @@ pub struct Extents {
     pub height: f64,
 }
 
+/// Font folders and the substitutions actually measured while answering.
+/// Each sheet's fonts can be dropped as soon as that sheet is done.
+struct QueryFonts<'a> {
+    settings: &'a Settings,
+    warnings: Warnings,
+}
+
+impl<'a> QueryFonts<'a> {
+    fn new(settings: &'a Settings) -> Self {
+        Self {
+            settings,
+            warnings: Warnings::default(),
+        }
+    }
+
+    fn for_sheet(&self, record: &SheetRecord) -> SheetFonts {
+        let mut fonts = SheetFonts::find(&record.sheet, self.settings);
+        fonts.track_measurements();
+        fonts
+    }
+}
+
 /// Queries a drawing set or a sheet description, reading fonts from the
 /// font folders the environment names ([`Settings::from_env`]). See
 /// [`query_with`].
@@ -706,25 +732,26 @@ pub fn query_with(request: &QueryRequest, settings: &Settings) -> Result<QueryRe
     } = load(source, request.sheet.as_deref(), need_set_paper)?;
     let looked_at: Vec<&SheetRecord> = records.iter().collect();
     let looked = LookedAt(&looked_at, request.sheet.is_some());
+    let mut fonts = QueryFonts::new(settings);
     let (mut message, answer) = match &request.query {
         Query::Find(selection) => {
             check_touching(&looked_at, selection)?;
-            find(&looked_at, selection, settings, &looked)
+            find(&looked_at, selection, &mut fonts, &looked)
         }
         Query::Blocks => blocks(&looked_at, &looked),
         Query::Attributes(selection) => {
             check_touching(&looked_at, selection)?;
-            attributes(&looked_at, selection, settings, &looked)
+            attributes(&looked_at, selection, &mut fonts, &looked)
         }
         Query::Measure(measure) => self::measure(&looked_at, measure, units, &looked)?,
-        Query::Extents => extents(&looked_at, settings, units, &looked),
+        Query::Extents => extents(&looked_at, &mut fonts, units, &looked),
         Query::Layers => layers(&looked_at, &looked),
-        Query::Snap(request) => snap::snap(&looked_at, request, settings, &looked)?,
+        Query::Snap(request) => snap::snap(&looked_at, request, &mut fonts, &looked)?,
         Query::Geometry(selection) => {
             check_touching(&looked_at, selection)?;
-            snap::geometry(&looked_at, selection, settings, units, &looked)
+            snap::geometry(&looked_at, selection, &mut fonts, units, &looked)
         }
-        Query::Layout => layout::layout(&looked_at, settings, units, &looked),
+        Query::Layout => layout::layout(&looked_at, &mut fonts, units, &looked),
         Query::Groups => groups(&looked_at, &looked),
         Query::AnnotationScales => annotation_scales(&looked_at, &looked),
     };
@@ -741,6 +768,7 @@ pub fn query_with(request: &QueryRequest, settings: &Settings) -> Result<QueryRe
         sheets: looked_at.iter().map(|r| r.name.clone()).collect(),
         message,
         answer,
+        warnings: fonts.warnings,
         objects_not_read,
         not_read,
         unresolved_xrefs,
@@ -1185,32 +1213,45 @@ struct Matched<'a> {
     touches: Vec<Touch>,
 }
 
-/// Each object on `sheets` that `selection` matches, in order. A box and
-/// `touching` look at each sheet as it draws and as its geometry is read,
-/// with its text measured in the fonts `settings` names.
+/// Apply the record filters before measuring a selection. Text that could
+/// never match (for example a note beside a line selected by ID) cannot
+/// affect the answer, even when a box is given.
 fn matched<'a>(
-    sheets: &'a [&'a SheetRecord],
-    selection: &'a Selection,
-    settings: &'a Settings,
-) -> impl Iterator<Item = Matched<'a>> + 'a {
-    sheets.iter().flat_map(move |record| {
-        let space = selection
-            .is_spatial()
-            .then(|| Space::of(record, selection, settings));
-        (0..record.objects.len()).filter_map(move |index| {
-            let block_text = selection.matches(record, index)?;
-            let touches = match &space {
-                Some(space) => space.matches(selection, index)?,
-                None => Vec::new(),
-            };
+    record: &'a SheetRecord,
+    selection: &Selection,
+    query: &mut QueryFonts,
+    inserts_only: bool,
+) -> Vec<Matched<'a>> {
+    let mut candidates = (0..record.objects.len())
+        .filter_map(|index| {
+            if inserts_only && !matches!(record.sheet.objects[index], Object::Insert(_)) {
+                return None;
+            }
             Some(Matched {
                 record,
                 index,
-                block_text,
-                touches,
+                block_text: selection.matches(record, index)?,
+                touches: Vec::new(),
             })
         })
-    })
+        .collect::<Vec<_>>();
+    if selection.is_spatial() && !candidates.is_empty() {
+        let mut included = vec![false; record.objects.len()];
+        for m in &candidates {
+            included[m.index] = true;
+        }
+        let fonts = query.for_sheet(record);
+        let space = Space::of(record, selection, &fonts, &included);
+        query.warnings.sheet(&record.name, &fonts.substitutions());
+        candidates.retain_mut(|m| {
+            let Some(touches) = space.matches(selection, m.index) else {
+                return false;
+            };
+            m.touches = touches;
+            true
+        });
+    }
+    candidates
 }
 
 /// Selects matching object indices on a single sheet using the same rules as
@@ -1222,22 +1263,12 @@ pub(crate) fn select_on_sheet(
     settings: &Settings,
 ) -> Result<Vec<usize>, Error> {
     check_touching(&[record], selection)?;
-    let space = selection
-        .is_spatial()
-        .then(|| Space::of(record, selection, settings));
-    let mut out = Vec::new();
-    for index in 0..record.objects.len() {
-        if selection.matches(record, index).is_none() {
-            continue;
-        }
-        if let Some(space) = &space {
-            if space.matches(selection, index).is_none() {
-                continue;
-            }
-        }
-        out.push(index);
-    }
-    Ok(out)
+    Ok(
+        matched(record, selection, &mut QueryFonts::new(settings), false)
+            .into_iter()
+            .map(|m| m.index)
+            .collect(),
+    )
 }
 
 /// Human-readable description of a [`Selection`] for batch operation messages.
@@ -1346,8 +1377,12 @@ struct Drawn {
 }
 
 impl Space {
-    fn of(record: &SheetRecord, selection: &Selection, settings: &Settings) -> Space {
-        let fonts = SheetFonts::find(&record.sheet, settings);
+    fn of(
+        record: &SheetRecord,
+        selection: &Selection,
+        fonts: &SheetFonts,
+        included: &[bool],
+    ) -> Space {
         let mut drawn: Vec<Drawn> = Vec::new();
         if selection.window.is_some() || selection.crossing.is_some() {
             drawn = (0..record.objects.len())
@@ -1356,16 +1391,9 @@ impl Space {
             // Each object is selected where it is in its own space: on a
             // sheet drawn in a layout, model space's at full size and paper
             // space's on the paper.
-            let list = measuring_objects(&record.sheet, &fonts);
+            let list = measure_selected(&record.sheet, fonts, included);
             for item in list.items {
-                // An older leader's annotation is an MTEXT of its own in
-                // the DWG, which AutoCAD selects apart from its LEADER: the
-                // leader is selected by its own lines and arrow.
-                let annotation = matches!(
-                    record.sheet.objects.get(item.object),
-                    Some(Object::Leader(_))
-                ) && item.part.is_some();
-                let Some(d) = drawn.get_mut(item.object).filter(|_| !annotation) else {
+                let Some(d) = drawn.get_mut(item.object) else {
                     continue;
                 };
                 match item.shape {
@@ -1408,7 +1436,7 @@ impl Space {
             let index = named_on(record, named)?;
             let reader = crate::geometry::Reader {
                 sheet: &record.sheet,
-                fonts: &fonts,
+                fonts,
             };
             let theirs = reader.parts(&record.sheet.objects[index]);
             let met = record
@@ -1417,7 +1445,11 @@ impl Space {
                 .iter()
                 .enumerate()
                 .map(|(i, object)| {
-                    if i == index || theirs.is_empty() || !record.sheet.same_space(i, index) {
+                    if !included[i]
+                        || i == index
+                        || theirs.is_empty()
+                        || !record.sheet.same_space(i, index)
+                    {
                         return Vec::new();
                     }
                     touches(&reader.parts(object), &theirs)
@@ -1622,10 +1654,12 @@ fn counted(count: usize, thing: &str) -> String {
 fn find(
     sheets: &[&SheetRecord],
     selection: &Selection,
-    settings: &Settings,
+    query: &mut QueryFonts,
     looked: &LookedAt,
 ) -> (String, Answer) {
-    let objects: Vec<FoundObject> = matched(sheets, selection, settings)
+    let objects: Vec<FoundObject> = sheets
+        .iter()
+        .flat_map(|r| matched(r, selection, query, false))
         .map(|m| FoundObject {
             sheet: m.record.name.clone(),
             id: m.record.id(m.index),
@@ -1895,10 +1929,12 @@ fn blocks(sheets: &[&SheetRecord], looked: &LookedAt) -> (String, Answer) {
 fn attributes(
     sheets: &[&SheetRecord],
     selection: &Selection,
-    settings: &Settings,
+    query: &mut QueryFonts,
     looked: &LookedAt,
 ) -> (String, Answer) {
-    let inserts: Vec<InsertAttributes> = matched(sheets, selection, settings)
+    let inserts: Vec<InsertAttributes> = sheets
+        .iter()
+        .flat_map(|r| matched(r, selection, query, true))
         .filter_map(|m| match &m.record.sheet.objects[m.index] {
             Object::Insert(insert) => Some(InsertAttributes {
                 sheet: m.record.name.clone(),
@@ -2264,7 +2300,7 @@ fn point_choices(points: &[(String, Point3)]) -> String {
 
 fn extents(
     sheets: &[&SheetRecord],
-    settings: &Settings,
+    query: &mut QueryFonts,
     units: Option<Unit>,
     looked: &LookedAt,
 ) -> (String, Answer) {
@@ -2272,15 +2308,18 @@ fn extents(
     let listed: Vec<SheetExtents> = sheets
         .iter()
         .map(|record| {
-            let fonts = SheetFonts::find(&record.sheet, settings);
-            for substitution in fonts.substitutions() {
+            let fonts = query.for_sheet(record);
+            let extents = sheet_extents(record, &fonts);
+            let used = fonts.substitutions();
+            query.warnings.sheet(&record.name, &used);
+            for substitution in used {
                 if !substitutions.contains(&substitution) {
                     substitutions.push(substitution);
                 }
             }
             SheetExtents {
                 sheet: record.name.clone(),
-                extents: sheet_extents(record, &fonts),
+                extents,
             }
         })
         .collect();
@@ -2353,13 +2392,20 @@ pub(crate) fn measuring_drawing(sheet: &Sheet, fonts: &SheetFonts) -> DisplayLis
 /// a layout, model space's at full size and paper space's on the paper, as
 /// a query selects them by a box.
 pub(crate) fn measuring_objects(sheet: &Sheet, fonts: &SheetFonts) -> DisplayList {
-    if sheet.layout.is_none() {
+    measure_selected(sheet, fonts, &[])
+}
+
+fn measure_selected(sheet: &Sheet, fonts: &SheetFonts, included: &[bool]) -> DisplayList {
+    if sheet.layout.is_none() && included.is_empty() {
         return measuring_drawing(sheet, fonts);
     }
     let mut sheet = sheet.clone();
     sheet.linetypes.clear();
     let sheet = &sheet;
-    let coarse = draw::draw_objects(sheet, fonts, 1.0, MOST_HATCH_DASHES);
+    // The chord tolerance is always relative to the whole sheet. Only the
+    // fine pass actually tests candidates against the box.
+    let coarse = draw::draw_objects(sheet, fonts, 1.0, MOST_HATCH_DASHES, &[]);
+    fonts.clear_measurements();
     let Some(bounds) = coarse.extents() else {
         return coarse;
     };
@@ -2369,7 +2415,7 @@ pub(crate) fn measuring_objects(sheet: &Sheet, fonts: &SheetFonts) -> DisplayLis
     } else {
         EXTENTS_TOLERANCE
     };
-    draw::draw_objects(sheet, fonts, tolerance, MOST_HATCH_DASHES)
+    draw::draw_objects(sheet, fonts, tolerance, MOST_HATCH_DASHES, included)
 }
 
 /// The sheet drawn as it prints, to see what touches what: drawn as
