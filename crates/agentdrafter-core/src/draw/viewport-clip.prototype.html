@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Viewport clipping · drawing prototype</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:740px;font:14px/1.45 var(--font-sans,system-ui,sans-serif);color:var(--foreground,#1e303d)}p{margin:0 0 .7rem}b,dt{font-weight:600}small{font-weight:550;letter-spacing:.08em;text-transform:uppercase;color:var(--muted-foreground,#536770)}.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:.55rem 0}button{font:inherit;line-height:1.25;color:inherit;min-height:36px;padding:7px 12px;border:1px solid var(--border,#cad3db);border-radius:8px;background:transparent;cursor:pointer}button[aria-pressed=true],button.next{background:var(--primary,#005d72);color:var(--primary-foreground,white);border-color:transparent}button:focus-visible{outline:2px solid var(--ring,#0080b0);outline-offset:2px}figure{margin:12px 0;display:grid;grid-template-columns:1fr 1fr;gap:8px}svg{display:block;width:100%;background:white;border-radius:6px;border:1px solid var(--border,#c4ccd2)}figcaption{font-size:13px;margin-bottom:6px}dl{display:grid;grid-template-columns:auto 1fr;column-gap:12px;row-gap:4px;margin:8px 0;font-size:13px}dd{margin:0}section{border-top:1px solid var(--border,#c4ccd2);padding:12px 0 2px;margin:14px 0 0}#walk button{border:0;border-radius:0;border-bottom:2px solid transparent;background:none;color:inherit;padding:5px 7px;}#walk button[aria-pressed=true]{border-color:var(--primary,#005d72);font-weight:600}#step{margin-top:4px}#walk{margin-top:0}#choices button{font-size:13px}#guide{margin-bottom:4px}svg text{fill:#415366;font:7px system-ui,sans-serif}</style>
+</head><body>
+<small>Viewport prototype</small>
+<p>Which parts of the model print through the boundary, and which pen draws the frame? Compare two views of one synthetic drawing against the behavior measured in AutoCAD 2026.</p>
+<figure><div><figcaption>Selected viewport</figcaption><div id="view"></div></div><div><figcaption>Unchanged second viewport</figcaption><div id="other"></div></div></figure>
+<dl aria-live="polite"><dt>Inside</dt><dd id="inside"></dd><dt>Frame</dt><dd id="pen"></dd><dt>Block layer</dt><dd id="layer"></dd></dl>
+<div class="row" id="shapes"></div><div class="row" id="choices"></div>
+<section><div class="row" id="walk"></div><p id="guide"></p><div id="step"></div></section>
+<script>
+const paths={
+  Star:'M150 175 L191 48 82 127 218 127 109 48 Z',
+  'Bow tie':'M80 50 L220 160 80 160 220 50 Z',
+  'Inner loop':'M80 50 L220 50 220 160 80 160 90 40 105 140 190 140 190 60 Z',
+  Rectangle:'M80 50 L220 50 220 160 80 160 Z'
+};
+function initial(shape='Star'){return {shape,legacy:false,own:false,hidden:false,frozen:false}}
+function change(state,action){
+  return paths[action]?{...state,shape:action}:{...state,[action]:!state[action]};
+}
+function describe(s){
+  return {
+    outline:paths[s.shape],rule:s.legacy?'evenodd':'nonzero',
+    inside:s.legacy&&s.shape==='Star'?'Even–odd comparison. A second winding hides the center.':s.shape==='Star'?'Both windings show the center mark.':s.shape==='Inner loop'?'The opposite winding cuts out the middle.':s.shape==='Bow tie'?'Both lobes show the model.':'The full rectangle shows the model.',
+    pen:s.own?'EDGE · 0.70 mm, independent of VP':s.hidden?'VP · hidden in the plot':'VP · 0.25 mm, inherited',
+    frame:s.own?'#006188':s.hidden?'none':'#303f50',
+    layer:s.frozen?'LINES frozen in this viewport only':'LINES visible in both viewports'
+  }
+}
+</script>
+<script>
+const $=id=>document.getElementById(id);
+const walks=[
+  ['Crossings','Find the center mark. Compare the two fill rules and then try a boundary whose lobes wind in opposite directions.',initial(),[['Show even–odd','legacy'],['Use AutoCAD winding','legacy'],['Show both lobes','Bow tie'],['Cut a hole','Inner loop']]],
+  ['Frame pen','Hide the viewport layer on the plot. Put its boundary on a separate, printable layer, then restore inheritance.',initial('Rectangle'),[['Set VP to no-plot','hidden'],['Use the EDGE pen','own'],['Use the VP pen','own']]],
+  ['Freeze a layer','Freeze the layer that came with the block in the first viewport. The second viewport still shows its lines.',initial('Bow tie'),[['Freeze LINES','frozen'],['Thaw LINES','frozen']]]
+];
+let state=initial(), active=0, step=0;
+function draw(s,id){
+ const d=describe(s);
+ $(id).innerHTML='<svg role="img" aria-label="'+s.shape+' view" viewBox="60 28 180 159"><g transform="translate(0,215) scale(1,-1)"><defs><clipPath id="c'+id+'"><path d="'+d.outline+'" clip-rule="'+d.rule+'"/></clipPath></defs><g clip-path="url(#c'+id+')" stroke="#344252" stroke-width="0.65" fill="none">'+(s.frozen?'':Array.from({length:30},(_,i)=>'<path d="M55 '+(35+5*i)+'h190"/>').join(''))+'<circle cx="150" cy="105" r="3" stroke="#006188" stroke-width="1.25"/></g><path fill="none" stroke="'+d.frame+'" stroke-width="'+(s.own?1.9:.8)+'" d="'+d.outline+'"/></g></svg>'
+}
+function button(where,label,fn,pressed,cls=''){
+ const b=document.createElement('button');b.textContent=label;b.className=cls;b.onclick=fn;
+ if(pressed!==undefined)b.setAttribute('aria-pressed',pressed);$(where).append(b)
+}
+function play(a){state=change(state,a);active=-1;render()}
+function render(){
+ const d=describe(state);draw(state,'view');draw(initial('Rectangle'),'other');
+ for(const id of ['inside','pen','layer'])$(id).textContent=d[id];
+ for(const id of ['shapes','choices','walk','step'])$(id).replaceChildren();
+ for(const shape in paths)button('shapes',shape,()=>play(shape),shape===state.shape);
+ for(const [label,k] of [['Even–odd','legacy'],['Separate pen','own'],['VP no-plot','hidden'],['Freeze LINES','frozen']])
+   button('choices',label,()=>play(k),state[k]);
+ walks.forEach(([name,,start],i)=>button('walk',name,()=>{active=i;step=0;state=start;render()},i===active));
+ $('guide').textContent='Choose a walkthrough above to reset the drawing.';
+ if(active<0)return;
+ const [,guide,start,steps]=walks[active];$('guide').textContent=guide;
+ const action=steps[step];
+ button('step',action?(step+1)+' / '+steps.length+' · '+action[0]:'Start again',()=>{if(action){state=change(state,action[1]);step++}else{state=start;step=0}render()},undefined,'next')
+}
+render()
+</script>
+</body></html>
