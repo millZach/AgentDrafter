@@ -593,27 +593,18 @@ pub fn has_evaluable_parameters(block: &Block) -> bool {
         .any(|p| !matches!(p.kind, DynamicParameterKind::External { .. }))
 }
 
-/// Evaluates `block` at `state`, returning an evaluated [`Block`] whose
-/// objects reflect active visibility, linear/stretch, rotation, and flip
-/// parameters. Ordinary static blocks (or DWG-read blocks with only
-/// `External` parameters) are borrowed with zero allocation.
-pub fn evaluate_block<'a>(
-    block: &'a Block,
+fn chosen_state(
+    block: &Block,
     state: &BTreeMap<String, DynamicValue>,
-) -> Cow<'a, Block> {
-    if !has_evaluable_parameters(block) {
-        return Cow::Borrowed(block);
-    }
-    let resolved = resolve_state(block, state)
+) -> BTreeMap<String, DynamicValue> {
+    resolve_state(block, state)
         .or_else(|_| resolve_state(block, &BTreeMap::new()))
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
 
-    let n = block.objects.len();
-    let mut objects = block.objects.clone();
-    let mut cells = block.cells.clone();
-    let mut visible = vec![true; n];
+fn visibility(block: &Block, resolved: &BTreeMap<String, DynamicValue>) -> Vec<bool> {
+    let mut visible = vec![true; block.objects.len()];
 
-    // 1. Visibility parameters.
     for param in &block.parameters {
         let DynamicParameterKind::Visibility { default, states } = &param.kind else {
             continue;
@@ -630,6 +621,45 @@ pub fn evaluate_block<'a>(
             }
         }
     }
+    visible
+}
+
+/// The definition an evaluated object came from. Hidden geometry drops
+/// out of the drawing, but attribute definitions keep their places.
+pub(crate) fn definition_index(
+    block: &Block,
+    state: &BTreeMap<String, DynamicValue>,
+    index: usize,
+) -> Option<usize> {
+    if !block
+        .parameters
+        .iter()
+        .any(|p| matches!(p.kind, DynamicParameterKind::Visibility { .. }))
+    {
+        return Some(index);
+    }
+    let visible = visibility(block, &chosen_state(block, state));
+    (0..block.objects.len())
+        .filter(|&i| visible[i] || matches!(block.objects[i], Object::AttributeDefinition(_)))
+        .nth(index)
+}
+
+/// Evaluates `block` at `state`, returning an evaluated [`Block`] whose
+/// objects reflect active visibility, linear/stretch, rotation, and flip
+/// parameters. Ordinary static blocks (or DWG-read blocks with only
+/// `External` parameters) are borrowed with zero allocation.
+pub fn evaluate_block<'a>(
+    block: &'a Block,
+    state: &BTreeMap<String, DynamicValue>,
+) -> Cow<'a, Block> {
+    if !has_evaluable_parameters(block) {
+        return Cow::Borrowed(block);
+    }
+    let resolved = chosen_state(block, state);
+    let n = block.objects.len();
+    let mut objects = block.objects.clone();
+    let mut cells = block.cells.clone();
+    let visible = visibility(block, &resolved);
 
     // 2. Linear / Stretch parameters.
     for param in &block.parameters {

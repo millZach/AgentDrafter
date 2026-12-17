@@ -17,10 +17,10 @@
 //!   towards the extents, though its lines may stop short of it.
 //! - **`text_overflow`**: each text and attribute an insert draws whose
 //!   block declares its cell draws within the cell, placed by the insert's
-//!   position, scale and rotation: what it draws is taken back into the
-//!   block's own coordinates and held to the cell there, and how far it
-//!   reaches past, enlarged by the insert's scale, is held to the
-//!   tolerance on the sheet. Text with no cell is not checked. And each
+//!   position, scale, mirror and rotation. What it draws is taken back
+//!   through each enclosing placement into the block's own coordinates
+//!   and held to the cell there. Its excess at the combined scale is held
+//!   to the tolerance on the sheet. Text with no cell is not checked. Each
 //!   cell of a table holds its text inside its margins: across, what the
 //!   text draws; up, the height AutoCAD sets its lines in: the text's
 //!   height and 5/3 of it more for each line after the first, and at least
@@ -53,9 +53,9 @@ use super::{BlockPart, CheckedObject, Finding, PaperCheck, Rule, Sides, SkippedC
 use crate::description::SheetRecord;
 use crate::draw::{
     clip_polygon, clip_to_convex, inside_outline, is_convex, mtext_lines, outlines_cross,
-    triangles, Bounds, DisplayList, Item, Point2, TextRun,
+    triangles, Bounds, DisplayList, Item, Placed, Point2, TextRun,
 };
-use crate::model::block::Placement;
+use crate::model::dynamic_block::definition_index;
 use crate::model::{Block, Insert, Object, Paper, Table, TableStyle, LINE_BOX, LINE_STEP};
 use crate::query::{measuring_drawing, measuring_objects, printing_drawing, written_at, Extents};
 use crate::text::placement::SheetFonts;
@@ -334,19 +334,51 @@ impl Sheet<'_> {
     /// more than its cell.
     fn text_overflow(&self) -> Vec<Finding> {
         let mut findings = Vec::new();
-        for (i, object) in self.record.sheet.objects.iter().enumerate() {
-            if let Object::Table(table) = object {
-                findings.extend(self.table_overflow(i, table));
-                continue;
+        let sheet = &self.record.sheet;
+        let has_cells = sheet.blocks.iter().any(|b| !b.cells.is_empty());
+        for (i, object) in sheet.objects.iter().enumerate() {
+            match object {
+                Object::Table(table) => findings.extend(self.table_overflow(i, table)),
+                Object::Insert(insert) if has_cells => {
+                    self.insert_overflow(i, insert, &[], None, &mut findings);
+                }
+                _ => {}
             }
-            let Object::Insert(insert) = object else {
-                continue;
-            };
-            let Some(block) = self.record.sheet.block_for_insert(insert) else {
-                continue;
-            };
-            let block = block.as_ref();
-            let Some((list, view, through)) = self.measured_in(i) else {
+        }
+        findings
+    }
+
+    /// Follow the same path and placements as the drawing pipeline. Each
+    /// occurrence of a nested block has its own ink, scale and visibility.
+    fn insert_overflow(
+        &self,
+        i: usize,
+        insert: &Insert,
+        parent: &[usize],
+        outer: Option<&Placed>,
+        findings: &mut Vec<Finding>,
+    ) {
+        let Some(block) = self.record.sheet.block_for_insert(insert) else {
+            return;
+        };
+        let placed = match outer {
+            Some(outer) => outer.within(insert, &block),
+            None => {
+                // The drawing in the insert's own space uses the active
+                // annotation scale for an annotative model-space insert.
+                if let Some(factor) = self.annotation_factor(i) {
+                    let mut scaled = insert.clone();
+                    scaled.scale /= factor;
+                    Placed::of(&scaled, &block)
+                } else {
+                    Placed::of(insert, &block)
+                }
+            }
+        };
+        let scale = placed.scale();
+        for cell in &block.cells {
+            let path = [parent, &[cell.object]].concat();
+            let Some((list, view, through)) = self.measured_in(i, &path) else {
                 continue;
             };
             // A model-space insert viewed through a viewport has its block
@@ -358,71 +390,78 @@ impl Sheet<'_> {
                 self.units
             };
             let u = finding_units.map_or("drawing units", Unit::symbol);
-            let enlarged = insert.scale * view;
-            let placement = Placement::of(insert, block.base_point);
-            for cell in &block.cells {
-                // What the text draws, taken back into the block's own
-                // coordinates.
-                let points = list
-                    .items
-                    .iter()
-                    .filter(|item| {
-                        item.object == i && item.part == Some(cell.object) && item.nested.is_empty()
-                    })
-                    .flat_map(Item::points)
-                    .map(|p| placement.back(p[0], p[1]));
-                let Some(b) = Bounds::of(points) else {
-                    continue;
-                };
-                let past = Sides {
-                    left: beyond(cell.min[0] - b.min[0]),
-                    bottom: beyond(cell.min[1] - b.min[1]),
-                    right: beyond(b.max[0] - cell.max[0]),
-                    top: beyond(b.max[1] - cell.max[1]),
-                };
-                if past.most() * enlarged <= self.tolerance {
-                    continue;
-                }
-                let scaled = match (insert.scale == 1.0, through) {
-                    (true, None) => String::new(),
-                    (false, None) => format!(
-                        ", which the insert's scale of {} enlarges on the sheet",
-                        num(insert.scale)
-                    ),
-                    (_, Some(v)) => format!(
-                        ", which the insert's scale of {} and the scale of {} of viewport `{}` \
-                         it shows through enlarge on the paper",
-                        num(insert.scale),
-                        num(view),
-                        self.record.id(v)
-                    ),
-                };
-                let mut finding = self.finding_in(
-                    Rule::TextOverflow,
-                    format!(
-                        "{} draws {} its cell: in the block {}'s own coordinates it draws from {} \
-                         to {}, and its cell runs from {} to {} {u}{scaled}",
-                        self.text_words(i, &[cell.object], ""),
-                        past.words(self.tolerance, enlarged, u, "side"),
-                        block.name,
-                        point(b.min),
-                        point(b.max),
-                        point(cell.min),
-                        point(cell.max),
-                    ),
-                    finding_units,
-                );
-                finding.object = Some(self.checked_through(i, &[cell.object], through));
-                finding.drawn = Some(Extents::of(&b));
-                finding.cell = Some(Extents::of(&Bounds {
-                    min: cell.min,
-                    max: cell.max,
-                }));
-                finding.past = Some(past);
-                findings.push(finding);
+            let enlarged = scale * view;
+            // What the text draws, taken back into the block's own
+            // coordinates.
+            let points = list
+                .items
+                .iter()
+                .filter(|item| draws(item, i, &path))
+                .flat_map(Item::points)
+                .map(|p| placed.back(p));
+            let Some(b) = Bounds::of(points) else {
+                continue;
+            };
+            let past = Sides {
+                left: beyond(cell.min[0] - b.min[0]),
+                bottom: beyond(cell.min[1] - b.min[1]),
+                right: beyond(b.max[0] - cell.max[0]),
+                top: beyond(b.max[1] - cell.max[1]),
+            };
+            if past.most() * enlarged <= self.tolerance {
+                continue;
+            }
+            let object = self.checked_through(i, &path, through);
+            let at = object
+                .in_block
+                .as_ref()
+                .and_then(|part| part.path.as_deref())
+                .map_or_else(String::new, |p| format!(" at `{p}`"));
+            let whose = if parent.is_empty() {
+                "the insert's scale"
+            } else {
+                "the combined insert scale"
+            };
+            let scaled = match (scale == 1.0, through) {
+                (true, None) => String::new(),
+                (false, None) => format!(", with {whose} of {} on the sheet", num(scale)),
+                (_, Some(v)) => format!(
+                    ", with {whose} of {} and an effective scale of {} through `{}`",
+                    num(scale),
+                    num(view),
+                    self.record.id(v)
+                ),
+            };
+            let mut finding = self.finding_in(
+                Rule::TextOverflow,
+                format!(
+                    "{}{at} draws {} its cell. In the block {}'s own coordinates it draws from {} \
+                     to {}, and its cell runs from {} to {} {u}{scaled}",
+                    self.text_words(i, &path, ""),
+                    past.words(self.tolerance, enlarged, u, "side"),
+                    block.name,
+                    point(b.min),
+                    point(b.max),
+                    point(cell.min),
+                    point(cell.max),
+                ),
+                finding_units,
+            );
+            finding.object = Some(object);
+            finding.drawn = Some(Extents::of(&b));
+            finding.cell = Some(Extents::of(&Bounds {
+                min: cell.min,
+                max: cell.max,
+            }));
+            finding.past = Some(past);
+            findings.push(finding);
+        }
+        for (index, object) in block.objects.iter().enumerate() {
+            if let Object::Insert(inner) = object {
+                let path = [parent, &[index]].concat();
+                self.insert_overflow(i, inner, &path, Some(&placed), findings);
             }
         }
-        findings
     }
 
     /// A finding for each cell of the table at `i` whose text needs more
@@ -435,7 +474,7 @@ impl Sheet<'_> {
             .table_style(&table.table_style)
             .unwrap_or_else(|| TableStyle::standard(sheet.units));
         let mut findings = Vec::new();
-        let Some((list, view, through)) = self.measured_in(i) else {
+        let Some((list, view, through)) = self.measured_in(i, &[]) else {
             return findings;
         };
         // A model-space table viewed through a viewport reports `drawn`,
@@ -824,14 +863,19 @@ impl Sheet<'_> {
         let mut insert = outermost;
         let (mut block_index, mut block) = self.block_with_index(insert)?;
         let top = &block.name;
+        let mut parents = Vec::with_capacity(through.len());
         for &at in through {
+            let at = definition_index(block, &insert.state, at)?;
+            parents.push(at);
             let Some(Object::Insert(inner)) = block.objects.get(at) else {
                 return None;
             };
             insert = inner;
             (block_index, block) = self.block_with_index(insert)?;
         }
+        let index = definition_index(block, &insert.state, index)?;
         Some(InBlock {
+            parents,
             insert,
             block_index,
             block,
@@ -854,6 +898,12 @@ impl Sheet<'_> {
         }
     }
 
+    fn annotation_factor(&self, i: usize) -> Option<f64> {
+        let sheet = &self.record.sheet;
+        (sheet.in_model_space(i) && sheet.object_is_annotative(&sheet.objects[i]))
+            .then(|| sheet.active_annotation_scale().factor())
+    }
+
     /// Where the object `i` is measured for its cells: the drawing it is
     /// measured in, what a length there is enlarged by on the paper, and
     /// the viewport it shows through at its largest. On a sheet with no
@@ -861,19 +911,27 @@ impl Sheet<'_> {
     /// drawn in a layout, a model-space object is measured in its own space
     /// at the largest scale it shows at, and not at all when it shows
     /// through no viewport, since it does not print.
-    fn measured_in(&self, i: usize) -> Option<(&DisplayList, f64, Option<usize>)> {
+    fn measured_in(&self, i: usize, path: &[usize]) -> Option<(&DisplayList, f64, Option<usize>)> {
         let sheet = &self.record.sheet;
         let Some(own) = self.own.filter(|_| sheet.in_model_space(i)) else {
             return Some((self.list, 1.0, None));
         };
+        let annotation = self.annotation_factor(i);
         let largest = self
             .list
             .items
             .iter()
-            .filter(|item| item.object == i)
+            .filter(|item| draws(item, i, path))
             .filter_map(|item| item.viewport)
             .filter_map(|v| match &sheet.objects[v] {
-                Object::Viewport(viewport) => Some((v, viewport.scale)),
+                Object::Viewport(viewport) => {
+                    // Compare the sizes actually drawn on paper, even
+                    // when the viewport has its own annotation scale.
+                    let factor = annotation.map_or(1.0, |active| {
+                        active / sheet.viewport_annotation_scale(viewport).factor()
+                    });
+                    Some((v, viewport.scale * factor))
+                }
                 _ => None,
             })
             .max_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -905,9 +963,19 @@ impl Sheet<'_> {
                     Object::AttributeDefinition(d) => Some(d.tag.clone()),
                     _ => None,
                 };
+                let path = (!inner.parents.is_empty()).then(|| {
+                    inner
+                        .parents
+                        .iter()
+                        .chain([&inner.index])
+                        .map(|i| format!("objects[{i}]"))
+                        .collect::<Vec<_>>()
+                        .join(".")
+                });
                 let part = if record.is_dwg() {
                     BlockPart {
                         block: inner.block.name.clone(),
+                        path,
                         file: record.file.display().to_string(),
                         field: None,
                         handle: inner.handle(record),
@@ -917,6 +985,7 @@ impl Sheet<'_> {
                 } else {
                     BlockPart {
                         block: inner.block.name.clone(),
+                        path,
                         file: self.library_file(),
                         field: Some(inner.field()),
                         handle: None,
@@ -1068,6 +1137,8 @@ impl Sheet<'_> {
 
 /// One object of an insert's block, as the insert draws it.
 struct InBlock<'a> {
+    /// Each enclosing insert's index in its definition, outermost first.
+    parents: Vec<usize>,
     /// The insert of `block`: the sheet's, or one nested in its block.
     insert: &'a Insert,
     /// Its block's place in `sheet.blocks`.
@@ -1140,6 +1211,12 @@ type Key = (usize, Vec<usize>);
 /// through a viewport of the sheet's layout, for model space, or in paper
 /// space.
 type Seen = (Key, Option<usize>);
+
+/// The object as a whole for an empty path, or just the named part of it.
+fn draws(item: &Item, i: usize, path: &[usize]) -> bool {
+    item.object == i
+        && (path.is_empty() || (item.part == Some(path[0]) && item.nested == path[1..]))
+}
 
 /// The path to the object of an insert's block that draws an item or a
 /// line of text: its `part`, then its `nested` places. Empty for an object

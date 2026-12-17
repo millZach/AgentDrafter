@@ -919,6 +919,116 @@ objects:
     assert_eq!(of(&stem, Rule::TextOnLine).len(), 1, "{:#?}", stem.findings);
 }
 
+#[test]
+fn nested_cells_are_checked_in_their_own_coordinates_for_each_placement() {
+    let dir = scratch("nested-cells");
+    let source = dir.join("nested.yaml");
+    fs::write(
+        &source,
+        "units: mm
+paper: [320, 240]
+block_library: cells.yaml
+annotation_scale: '1:2'
+objects:
+  - insert: {id: frame, block: FRAME, position: [160, 90, 0], scale: 0.625, rotation: 15, annotative: true}
+",
+    )
+    .unwrap();
+    let library = "units: mm
+blocks:
+  FRAME:
+    base_point: [6, 7, 0]
+    objects:
+      - insert: {block: TABLE, position: [8, 10, 0], scale: 0.5, rotation: 30, mirrored: true}
+      - insert: {block: TABLE, position: [8, 75, 0], scale: 0.5, rotation: 90}
+  TABLE:
+    base_point: [4, 2, 0]
+    objects:
+      - insert: {block: ROW, position: [4, 2, 0], scale: 1.5, rotation: 90, attributes: {NOTE: OK}}
+      - insert: {block: ROW, position: [24, 2, 0], scale: 1.5, rotation: 90, attributes: {NOTE: TOO LONG FOR THE ROW}}
+  ROW:
+    base_point: [5, 4, 0]
+    objects:
+      - line: {from: [4, 2, 0], to: [18, 2, 0]}
+      - attdef: {tag: NOTE, position: [5, 4, 0], height: 3, cell: [[4, 2, 0], [18, 9, 0]]}
+    parameters:
+      Visibility:
+        kind: visibility
+        default: Notes
+        states: {Notes: [1], All: [0, 1]}
+";
+    let lib = dir.join("cells.yaml");
+    fs::write(&lib, library).unwrap();
+
+    // Two placements in an annotative frame, one mirrored. The first row fits
+    // each time, the second is too long at both rotations. The hidden
+    // line makes the note the first drawn part, still the second field.
+    let report = check(&source, &[]);
+    let failures = of(&report, Rule::TextOverflow);
+    assert_eq!(failures.len(), 2, "{:#?}", report.findings);
+    for (i, finding) in failures.iter().enumerate() {
+        let object = finding.object.as_ref().unwrap();
+        let part = object.in_block.as_ref().unwrap();
+        assert_eq!(object.id, "nested/frame");
+        assert_eq!(object.text.as_deref(), Some("TOO LONG FOR THE ROW"));
+        assert_eq!(part.block, "ROW");
+        assert_eq!(part.field.as_deref(), Some("blocks.ROW.objects[1]"));
+        assert_eq!(part.tag.as_deref(), Some("NOTE"));
+        let path = format!("objects[{i}].objects[1].objects[1]");
+        assert_eq!(part.path.as_deref(), Some(path.as_str()));
+        assert!(finding.message.contains(&path), "{}", finding.message);
+        let cell = finding.cell.unwrap();
+        assert_eq!((cell.min, cell.max), ([4.0, 2.0], [18.0, 9.0]));
+        assert!(finding.past.unwrap().right > 10.0);
+    }
+    close(
+        failures[0].past.unwrap().right,
+        failures[1].past.unwrap().right,
+    );
+    fs::write(lib, library.replace("TOO LONG FOR THE ROW", "OK")).unwrap();
+    assert!(of(&check(&source, &[]), Rule::TextOverflow).is_empty());
+}
+
+#[test]
+fn a_nested_label_is_checked_in_the_viewport_that_shows_it() {
+    let dir = scratch("nested-cell-viewport");
+    fs::write(dir.join("lib.yaml"), "units: mm
+layers: {notes: {color: red}}
+blocks:
+  FRAME:
+    objects:
+      - line: {from: [0, 0, 0], to: [20, 0, 0]}
+      - insert: {block: ROW, position: [0, 0, 0], scale: 2}
+  ROW:
+    objects:
+      - text: {layer: notes, position: [0, 2, 0], height: 2, contents: LONG, cell: [[-1, 1, 0], [1, 5, 0]]}
+").unwrap();
+    let path = dir.join("view.yaml");
+    let sheet = "units: mm
+paper: ISO A4 landscape
+layout: {name: A}
+block_library: lib.yaml
+layers: {notes: {color: red}}
+objects:
+  - insert: {block: FRAME, position: [0, 0, 0], id: frame}
+  - viewport: {id: large, center: [60, 50, 0], width: 100, height: 80, view_center: [10, 5, 0], scale: 1, frozen_layers: [notes]}
+  - viewport: {id: small, center: [180, 50, 0], width: 100, height: 80, view_center: [10, 5, 0], scale: '1:2'}
+";
+    fs::write(&path, sheet).unwrap();
+    let report = check(&path, &[]);
+    let failures = of(&report, Rule::TextOverflow);
+    assert_eq!(failures.len(), 1);
+    let object = failures[0].object.as_ref().unwrap();
+    assert_eq!(object.viewport.as_deref(), Some("view/small"));
+    assert_eq!(object.text.as_deref(), Some("LONG"));
+    fs::write(
+        &path,
+        sheet.replace("scale: '1:2'", "scale: '1:2', frozen_layers: [notes]"),
+    )
+    .unwrap();
+    assert!(of(&check(&path, &[]), Rule::TextOverflow).is_empty());
+}
+
 /// A line through the letters of an attribute an insert nested in a block
 /// draws is found, and named through the block that holds the nested
 /// insert; the nested block's own lines round it are not.

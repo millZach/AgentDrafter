@@ -636,22 +636,22 @@ fn add_stroke(drawn: &mut Drawn, lineweight: f64, runs: Vec<Vec<Point2>>) {
 /// Where an insert puts its block's points, by the one placement rule.
 /// An insert nested in another's block is placed by its own placement and
 /// then by every enclosing insert's, innermost first.
-struct Placed(Vec<Placement>);
+pub(crate) struct Placed(Vec<Placement>);
 
 impl Placed {
-    fn of(insert: &Insert, block: &Block) -> Placed {
+    pub(crate) fn of(insert: &Insert, block: &Block) -> Placed {
         Placed(vec![Placement::of(insert, block.base_point)])
     }
 
     /// An insert of `block` inside the block this places.
-    fn within(&self, insert: &Insert, block: &Block) -> Placed {
+    pub(crate) fn within(&self, insert: &Insert, block: &Block) -> Placed {
         let mut chain = vec![Placement::of(insert, block.base_point)];
         chain.extend(self.0.iter().cloned());
         Placed(chain)
     }
 
     /// How much the chain enlarges what it places.
-    fn scale(&self) -> f64 {
+    pub(crate) fn scale(&self) -> f64 {
         self.0.iter().map(Placement::scale).product()
     }
 
@@ -664,7 +664,7 @@ impl Placed {
     }
 
     /// Where a placed point is in the block's own coordinates.
-    fn back(&self, p: Point2) -> Point2 {
+    pub(crate) fn back(&self, p: Point2) -> Point2 {
         let mut at = p;
         for placement in self.0.iter().rev() {
             at = placement.back(at[0], at[1]);
