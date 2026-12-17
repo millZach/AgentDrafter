@@ -11,11 +11,14 @@
 //! by how far their widths overlap, and a pen or an outline and a filled
 //! area by how deep it reaches into the area.
 
-use crate::draw::{Bounds, Point2, Shape};
+use crate::draw::{inside, inside_viewport, Bounds, FillRule, Point2, Shape};
 
 /// The ink one object draws.
 #[derive(Default)]
-pub(super) struct Ink {
+pub(super) struct Ink<'a> {
+    /// Fills are cut to the viewport's rectangular window in the display
+    /// list. A contact must also show through its clipping boundary.
+    pub boundary: Option<&'a [Point2]>,
     /// Each stroke's segment, with half its pen's width in drawing units.
     /// A dot is a segment from a point to itself.
     pub strokes: Vec<(Point2, Point2, f64)>,
@@ -25,7 +28,7 @@ pub(super) struct Ink {
     pub bounds: Option<Bounds>,
 }
 
-impl Ink {
+impl Ink<'_> {
     /// Adds `shape`, its pen's width turned into drawing units by
     /// `units_per_mm`.
     pub fn add(&mut self, shape: &Shape, units_per_mm: f64) {
@@ -81,6 +84,7 @@ impl Ink {
         if apart(&a, &b, tolerance) {
             return None;
         }
+        let boundaries = [self.boundary, other.boundary];
         // Two pens: how far their widths overlap, or a crossing.
         for &(p, q, w) in &self.strokes {
             for &(r, s, v) in &other.strokes {
@@ -88,7 +92,7 @@ impl Ink {
                     continue;
                 }
                 if let Some(at) = cross(p, q, r, s) {
-                    if w + v > tolerance || (w == 0.0 && v == 0.0) {
+                    if (w + v > tolerance || (w == 0.0 && v == 0.0)) && visible(at, boundaries) {
                         return Some(at);
                     }
                 }
@@ -96,10 +100,13 @@ impl Ink {
                 if w + v - d > tolerance {
                     // Between the two centrelines, inside both pens.
                     let t = if w + v > 0.0 { w / (w + v) } else { 0.5 };
-                    return Some([
+                    let at = [
                         on_first[0] + (on_second[0] - on_first[0]) * t,
                         on_first[1] + (on_second[1] - on_first[1]) * t,
-                    ]);
+                    ];
+                    if visible(at, boundaries) {
+                        return Some(at);
+                    }
                 }
             }
         }
@@ -119,13 +126,22 @@ impl Ink {
                 if apart_segments(p, q, area.min, area.max, w + tolerance) {
                     continue;
                 }
-                if let Some(at) = into_fill(p, q, w, &outer.fills, &edges, tolerance) {
+                if let Some(at) = into_fill(p, q, w, &outer.fills, &edges, tolerance, boundaries) {
                     return Some(at);
                 }
             }
         }
         None
     }
+}
+
+type Boundaries<'a> = [Option<&'a [Point2]>; 2];
+
+fn visible(at: Point2, boundaries: Boundaries) -> bool {
+    boundaries
+        .into_iter()
+        .flatten()
+        .all(|b| inside_viewport(at, b))
 }
 
 /// Where a pen `w` wide each side of segment `p`–`q` reaches into the area
@@ -141,11 +157,21 @@ fn into_fill(
     fills: &[Vec<Point2>],
     edges: &[(Point2, Point2)],
     tolerance: f64,
+    boundaries: Boundaries,
 ) -> Option<Point2> {
     let mut cuts = vec![0.0, 1.0];
     for &(r, s) in edges {
         if let Some(t) = cross_at(p, q, r, s) {
             cuts.push(t);
+        }
+    }
+    // A single filled interval can be hidden at its midpoint and
+    // visible on either side, or cross into a second viewport.
+    for boundary in boundaries.into_iter().flatten() {
+        for (i, &a) in boundary.iter().enumerate() {
+            if let Some(t) = cross_at(p, q, a, boundary[(i + 1) % boundary.len()]) {
+                cuts.push(t);
+            }
         }
     }
     cuts.sort_by(f64::total_cmp);
@@ -161,7 +187,8 @@ fn into_fill(
     };
     for pair in cuts.windows(2) {
         let m = at((pair[0] + pair[1]) / 2.0);
-        if inside(m, fills) && depth(m) + w > tolerance {
+        if inside(m, FillRule::NonZero, fills) && visible(m, boundaries) && depth(m) + w > tolerance
+        {
             return Some(m);
         }
     }
@@ -175,7 +202,9 @@ fn into_fill(
                     on_segment[0] + (on_edge[0] - on_segment[0]) * t,
                     on_segment[1] + (on_edge[1] - on_segment[1]) * t,
                 ];
-                return Some(toward);
+                if visible(toward, boundaries) {
+                    return Some(toward);
+                }
             }
         }
     }
@@ -253,37 +282,17 @@ fn nearest(p: Point2, a: Point2, b: Point2) -> Point2 {
     [a[0] + t * ab[0], a[1] + t * ab[1]]
 }
 
-/// Whether `p` is inside `contours`, filled by the non-zero rule.
-fn inside(p: Point2, contours: &[Vec<Point2>]) -> bool {
-    let mut winding = 0;
-    for contour in contours {
-        for i in 0..contour.len() {
-            let (a, b) = (contour[i], contour[(i + 1) % contour.len()]);
-            let side = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
-            if a[1] <= p[1] {
-                if b[1] > p[1] && side > 0.0 {
-                    winding += 1;
-                }
-            } else if b[1] <= p[1] && side < 0.0 {
-                winding -= 1;
-            }
-        }
-    }
-    winding != 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::draw::FillRule;
 
-    fn stroke(runs: Vec<Vec<Point2>>, lineweight: f64) -> Ink {
+    fn stroke<'a>(runs: Vec<Vec<Point2>>, lineweight: f64) -> Ink<'a> {
         let mut ink = Ink::default();
         ink.add(&Shape::Stroke { lineweight, runs }, 1.0);
         ink
     }
 
-    fn filled(contour: Vec<Point2>) -> Ink {
+    fn filled<'a>(contour: Vec<Point2>) -> Ink<'a> {
         let mut ink = Ink::default();
         ink.add(
             &Shape::Fill {
@@ -293,6 +302,20 @@ mod tests {
             1.0,
         );
         ink
+    }
+
+    #[test]
+    fn a_line_touches_only_the_visible_part_of_a_filled_letter() {
+        // The two lobes meet at (5,5). A paper line through the middle
+        // misses both. A vertical line crosses the lower lobe last.
+        let bow = [[0., 0.], [10., 10.], [0., 10.], [10., 0.]];
+        let mut stem = filled(vec![[1., 0.], [3., 0.], [3., 7.], [1., 7.]]);
+        stem.boundary = Some(&bow);
+        let across = stroke(vec![vec![[0., 5.], [4., 5.]]], 0.);
+        assert_eq!(across.touches(&stem, 0.01), None);
+        let down = stroke(vec![vec![[2., 7.], [2., 0.]]], 0.);
+        let at = down.touches(&stem, 0.01).unwrap();
+        assert!(at[1] < 2.);
     }
 
     #[test]

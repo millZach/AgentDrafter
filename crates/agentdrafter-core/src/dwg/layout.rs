@@ -423,7 +423,8 @@ pub(super) fn read_boundary(object: &EntityType) -> Option<Clip> {
             if bulges.iter().all(|&b| b == 0.0) {
                 bulges.clear();
             }
-            Some(Clip::Polyline { points, bulges })
+            let clip = Clip::Polyline { points, bulges };
+            crate::draw::retraced_span(&clip).is_none().then_some(clip)
         }
         EntityType::Circle(c) if c.center.z == 0.0 && c.thickness == 0.0 && up(&c.normal) => {
             Some(Clip::Circle {

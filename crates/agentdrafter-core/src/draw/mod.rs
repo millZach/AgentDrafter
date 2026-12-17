@@ -78,7 +78,8 @@ use crate::model::{
 use crate::text::placement::SheetFonts;
 
 pub(crate) use clip::{
-    clip_polygon, clip_to_convex, inside_outline, is_convex, outlines_cross, triangles,
+    clip_polygon, clip_to_convex, inside_outline, inside_viewport, is_convex, outlines_cross,
+    retraced_span, triangles, viewport_strips,
 };
 pub use color::Color;
 pub(crate) use hatch::{MOST_DASHES as MOST_HATCH_DASHES, MOST_LINES as MOST_HATCH_LINES};

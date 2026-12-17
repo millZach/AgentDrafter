@@ -52,8 +52,8 @@ use super::ink::Ink;
 use super::{BlockPart, CheckedObject, Finding, PaperCheck, Rule, Sides, SkippedCheck};
 use crate::description::SheetRecord;
 use crate::draw::{
-    clip_polygon, clip_to_convex, inside_outline, is_convex, mtext_lines, outlines_cross,
-    triangles, Bounds, DisplayList, Item, Placed, Point2, TextRun,
+    clip_polygon, clip_to_convex, inside_outline, inside_viewport, is_convex, mtext_lines,
+    outlines_cross, viewport_strips, Bounds, DisplayList, Item, Placed, Point2, TextRun,
 };
 use crate::model::dynamic_block::definition_index;
 use crate::model::{Block, Insert, Object, Paper, Table, TableStyle, LINE_BOX, LINE_STEP};
@@ -695,16 +695,25 @@ impl Sheet<'_> {
             let key = (item.object, item_path(item.part, &item.nested, item.cell));
             let drawn = self.drawn_as(&key);
             let seen = (key, item.viewport);
+            let new_ink = || {
+                (
+                    order,
+                    Ink {
+                        boundary: item
+                            .clip_boundary
+                            .map(|b| printed.clip_boundaries[b].as_slice()),
+                        ..Ink::default()
+                    },
+                )
+            };
             match drawn {
                 Drawn::Letters => {
-                    let entry = letters
-                        .entry(seen)
-                        .or_insert_with(|| (order, Ink::default()));
+                    let entry = letters.entry(seen).or_insert_with(new_ink);
                     entry.0 = entry.0.min(order);
                     entry.1.add(&item.shape, units_per_mm);
                 }
                 Drawn::Line => {
-                    let entry = lines.entry(seen).or_insert_with(|| (order, Ink::default()));
+                    let entry = lines.entry(seen).or_insert_with(new_ink);
                     entry.0 = entry.0.max(order);
                     entry.1.add(&item.shape, units_per_mm);
                 }
@@ -1298,7 +1307,7 @@ impl TextBox {
                 // Whole only when nothing of the boundary reaches into the
                 // box: no corner of it outside, no point of the boundary in
                 // it, and no edge of the boundary across it.
-                let whole = corners.iter().all(|p| inside_outline(*p, boundary))
+                let whole = corners.iter().all(|p| inside_viewport(*p, boundary))
                     && !boundary.iter().any(|p| inside_outline(*p, &corners))
                     && !outlines_cross(&corners, boundary);
                 if whole {
@@ -1306,7 +1315,7 @@ impl TextBox {
                 } else if is_convex(boundary) {
                     vec![(clip_to_convex(&corners, boundary), true)]
                 } else {
-                    triangles(boundary)
+                    viewport_strips(boundary)
                         .iter()
                         .map(|t| (clip_to_convex(&corners, t), true))
                         .collect()

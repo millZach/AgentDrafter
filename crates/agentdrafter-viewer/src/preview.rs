@@ -297,7 +297,7 @@ pub fn clip_polygon(item: &Item, boundaries: &[Vec<[f64; 2]>]) -> Option<Vec<[f6
 }
 
 /// Triangulates `outline` (drawing units) into a device-pixel triangle fan
-/// from its first vertex for even-odd stencil filling, matching `mesh.rs` (#188).
+/// from its first vertex for non-zero stencil filling, matching `mesh.rs` (#188).
 pub fn stencil_fan(outline: &[[f64; 2]], device: &dyn Fn(f64, f64) -> (f64, f64)) -> Vec<f32> {
     if outline.len() < 3 {
         return Vec::new();

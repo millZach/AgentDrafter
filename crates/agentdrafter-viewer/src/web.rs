@@ -26,10 +26,10 @@
 //!   A segment of model space seen through a viewport carries the
 //!   viewport's window, and the shader draws none of its ink outside it,
 //!   as the PNG and the PDF cut it.
-//! - A viewport clipped to a boundary draws through the stencil: the
-//!   boundary's fan of triangles is drawn into it first, each inverting
-//!   it, which leaves it set inside the boundary by the even-odd rule, and
-//!   the viewport's strokes and fills then draw only where it is set, ink
+//! - A viewport clipped to a boundary draws through the stencil.
+//!   The boundary's fan adds one for each front-facing triangle and
+//!   subtracts one for each back-facing triangle. The viewport's strokes
+//!   and fills then draw only where that winding is non-zero, ink
 //!   and all, as the PNG's mask and the PDF's clipping path cut them.
 //! - Fills are drawn as one draw of their triangles, their edges smoothed
 //!   by the multisampling.
@@ -428,6 +428,14 @@ impl Program {
             .find(|(n, _)| *n == name)
             .and_then(|(_, at)| at.as_ref())
     }
+}
+
+/// A triangle fan covers a concavity in opposite directions. Subtract
+/// those triangles, but keep overlapping turns in the same direction,
+/// as AutoCAD does when a viewport boundary crosses itself.
+fn count_winding(gl: &Gl) {
+    gl.stencil_op_separate(Gl::FRONT, Gl::KEEP, Gl::KEEP, Gl::INCR_WRAP);
+    gl.stencil_op_separate(Gl::BACK, Gl::KEEP, Gl::KEEP, Gl::DECR_WRAP);
 }
 
 /// A sheet held by the GPU.
@@ -1081,13 +1089,17 @@ impl Viewer {
                 gl.bind_texture(Gl::TEXTURE_2D, None);
             }
         };
-        // Sets the stencil inside the clipped viewport's boundary `b`, and
-        // lets what is drawn next draw only there; none draws whole.
-        let cut_at = |b: Option<u32>| {
-            let Some(&(first, count)) = b.and_then(|b| sheet.stencils.get(b as usize)) else {
+        // Images can have a cutout of their own inside a viewport.
+        // In that case use the high bit for image parity and count
+        // viewport turns in the remaining bits only inside the image.
+        let cut_at = |(viewport, image): (Option<u32>, Option<u32>)| {
+            let stencil = |i: u32| sheet.stencils.get(i as usize).copied();
+            let viewport = viewport.and_then(stencil);
+            let image = image.and_then(stencil);
+            if viewport.is_none() && image.is_none() {
                 gl.disable(Gl::STENCIL_TEST);
                 return;
-            };
+            }
             let depth = gl.is_enabled(Gl::DEPTH_TEST);
             gl.enable(Gl::STENCIL_TEST);
             gl.clear_stencil(0);
@@ -1096,31 +1108,42 @@ impl Viewer {
             gl.depth_mask(false);
             gl.disable(Gl::DEPTH_TEST);
             gl.stencil_func(Gl::ALWAYS, 0, 0xff);
-            gl.stencil_op(Gl::KEEP, Gl::KEEP, Gl::INVERT);
-            draw(Kind::Fills, first, count);
+            if let Some((first, count)) = image {
+                gl.stencil_mask(0x80);
+                gl.stencil_op(Gl::KEEP, Gl::KEEP, Gl::INVERT);
+                draw(Kind::Fills, first, count);
+                gl.stencil_func(Gl::NOTEQUAL, 0, 0x80);
+            }
+            if let Some((first, count)) = viewport {
+                let mask = if image.is_some() { 0x7f } else { 0xff };
+                gl.stencil_mask(mask);
+                count_winding(gl);
+                draw(Kind::Fills, first, count);
+                gl.stencil_func(Gl::NOTEQUAL, 0, mask);
+            }
+            gl.stencil_mask(0xff);
             gl.color_mask(true, true, true, true);
             gl.depth_mask(true);
             if depth {
                 gl.enable(Gl::DEPTH_TEST);
             }
-            gl.stencil_func(Gl::EQUAL, 0xff, 0xff);
             gl.stencil_op(Gl::KEEP, Gl::KEEP, Gl::KEEP);
         };
         if blend || sheet.runs.len() <= MOST_RUNS {
             // Run after run, as the display list orders them: what is drawn
             // later covers what was drawn before, within a draw call and
             // across them.
-            let mut cut: Option<u32> = None;
+            let mut cut = (None, None);
             for run in &sheet.runs {
-                let effective_cut = if run.kind == Kind::Image {
+                let image = if run.kind == Kind::Image {
                     sheet
                         .images
                         .get(run.first as usize)
                         .and_then(|img| img.own_stencil)
-                        .or(run.clip)
                 } else {
-                    run.clip
+                    None
                 };
+                let effective_cut = (run.clip, image);
                 if effective_cut != cut {
                     cut_at(effective_cut);
                     cut = effective_cut;
@@ -1136,7 +1159,7 @@ impl Viewer {
             gl.enable(Gl::DEPTH_TEST);
             gl.depth_func(Gl::LEQUAL);
             for span in &sheet.spans {
-                cut_at(span.clip);
+                cut_at((span.clip, None));
                 if span.triangles.1 > 0 {
                     draw(Kind::Fills, span.triangles.0, span.triangles.1);
                 }
@@ -1950,7 +1973,7 @@ impl Viewer {
         gl.disable(Gl::BLEND);
     }
 
-    /// Sets the stencil buffer to the even-odd interior of `outline` (drawing
+    /// Sets the stencil buffer to the non-zero interior of `outline` (drawing
     /// units) so subsequent overlay `lines` calls clip cleanly to the viewport
     /// boundary; `None` disables stencil clipping (#188).
     fn set_overlay_clip(
@@ -1975,7 +1998,7 @@ impl Viewer {
         gl.color_mask(false, false, false, false);
         gl.depth_mask(false);
         gl.stencil_func(Gl::ALWAYS, 0, 0xff);
-        gl.stencil_op(Gl::KEEP, Gl::KEEP, Gl::INVERT);
+        count_winding(gl);
         gl.use_program(Some(&self.overlay.program));
         gl.uniform2f(self.overlay.at("u_size"), size.0, size.1);
         gl.uniform4f(self.overlay.at("u_color"), 1.0, 1.0, 1.0, 1.0);
@@ -1986,7 +2009,7 @@ impl Viewer {
         gl.bind_vertex_array(None);
         gl.color_mask(true, true, true, true);
         gl.depth_mask(true);
-        gl.stencil_func(Gl::EQUAL, 0xff, 0xff);
+        gl.stencil_func(Gl::NOTEQUAL, 0, 0xff);
         gl.stencil_op(Gl::KEEP, Gl::KEEP, Gl::KEEP);
     }
 

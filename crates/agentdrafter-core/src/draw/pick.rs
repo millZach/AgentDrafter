@@ -13,7 +13,7 @@
 //! ink there: a point outside it is no nearer to the item than to the
 //! window or the boundary, so a fill cut away there is not picked.
 
-use super::clip::{distance_to_outline, inside_outline};
+use super::clip::{distance_to_outline, inside_viewport};
 use super::{Bounds, DisplayList, FillRule, Item, Point2, Shape};
 
 /// The place in the sheet's objects of the object drawn nearest `at`,
@@ -67,13 +67,18 @@ pub fn pick(
                 clip_inverted,
                 ..
             } => {
-                let contours = vec![Shape::image_outline(
+                let mut contours = vec![Shape::image_outline(
                     *origin,
                     *u_axis,
                     *v_axis,
                     clip.as_deref(),
                     *clip_inverted,
                 )];
+                if *clip_inverted {
+                    if let Some(hole) = clip.as_ref().filter(|c| c.len() >= 3) {
+                        contours.push(hole.clone());
+                    }
+                }
                 match item.clip_boundary {
                     Some(b) if b < list.clip_boundaries.len() => to_visible_fill(
                         at,
@@ -134,7 +139,7 @@ fn to_visible_fill(
     let side = SIDE_MM / millimetres_per_unit.max(f64::MIN_POSITIVE);
     // On the outline is inside it, within a hundredth of the side's step.
     let visible_filled = |p: Point2| {
-        (inside_outline(p, outline) || distance_to_outline(p, outline) <= side / 100.0)
+        (inside_viewport(p, outline) || distance_to_outline(p, outline) <= side / 100.0)
             && inside(p, rule, contours)
     };
     if visible_filled(at) {
@@ -197,7 +202,7 @@ fn pieces(a: Point2, b: Point2, rings: &[&[Point2]]) -> Vec<(Point2, Point2)> {
 /// 0 inside it, or for an item drawn whole.
 fn outside_cut(list: &DisplayList, item: &Item, at: Point2) -> f64 {
     if let Some(outline) = item.clip_boundary.and_then(|b| list.clip_boundaries.get(b)) {
-        return if inside_outline(at, outline) {
+        return if inside_viewport(at, outline) {
             0.0
         } else {
             distance_to_outline(at, outline)
@@ -634,24 +639,13 @@ fn distance(a: Point2, b: Point2) -> f64 {
 /// Whether `p` is inside the contours by `rule`: inside an odd number of
 /// them, or where they wind round it other than zero times.
 pub(crate) fn inside(p: Point2, rule: FillRule, contours: &[Vec<Point2>]) -> bool {
-    let mut winding = 0i32;
-    let mut crossings = 0u32;
-    for ring in contours.iter().filter(|r| r.len() >= 3) {
-        let mut previous = ring[ring.len() - 1];
-        for &point in ring {
-            let (a, b) = (previous, point);
-            if (a[1] <= p[1]) != (b[1] <= p[1]) {
-                let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
-                if x > p[0] {
-                    crossings += 1;
-                    winding += if b[1] > a[1] { 1 } else { -1 };
-                }
-            }
-            previous = point;
-        }
-    }
+    let winding: i32 = contours
+        .iter()
+        .filter(|r| r.len() >= 3)
+        .map(|ring| super::clip::winding(p, ring))
+        .sum();
     match rule {
-        FillRule::EvenOdd => crossings % 2 == 1,
+        FillRule::EvenOdd => winding % 2 != 0,
         FillRule::NonZero => winding != 0,
     }
 }

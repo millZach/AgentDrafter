@@ -200,8 +200,8 @@ pub struct Mesh {
     pub spans: Vec<Span>,
     /// The fan of triangles each clipped viewport's boundary is cut into,
     /// among the fill triangles after every item's: its first triangle and
-    /// how many. Drawn into the stencil, each inverting it, they leave it
-    /// set inside the boundary, by the even-odd rule.
+    /// how many. Their signed coverage in the stencil is the winding
+    /// of the boundary at each sample.
     pub stencils: Vec<(u32, u32)>,
     /// The sheet of paper the drawing sits on, in drawing units:
     /// `[left, bottom, right, top]`.
