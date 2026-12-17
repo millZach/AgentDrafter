@@ -22,6 +22,7 @@ use lyon_tessellation::{
     VertexBuffers,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 /// The margin a render leaves round a drawing with no paper, in millimetres
 /// of paper: the viewer's sheet is the PNG's white.
@@ -665,25 +666,77 @@ fn rgba(color: Color) -> [u8; 4] {
     [r, g, b, 255]
 }
 
-/// A colour index as the dark model space shows it, opaque: index 7 white,
-/// and the other standard colours, 1 to 9, as the picked look of the frame
-/// (#150) shows them, lifted where AutoCAD's own would be hard to read on
-/// the dark ground, its pure blue above all; every other index in its own
-/// colour.
+/// Opaque screen colour on dark model space. Indices 1 to 9 keep the
+/// frame's hand-picked colours (#150), including white for 7. Past 9 we
+/// lift only the dark shades, keeping at least 3.2:1 contrast on #212830.
 pub fn screen_rgba(color: Color) -> [u8; 4] {
-    let [r, g, b] = match color.0 {
-        1 => [0xff, 0x4a, 0x4a],
-        2 => [0xff, 0xff, 0x3a],
-        3 => [0x3a, 0xff, 0x3a],
-        4 => [0x3a, 0xff, 0xff],
-        5 => [0x4f, 0x7c, 0xff],
-        6 => [0xff, 0x4a, 0xff],
-        7 => [0xff, 0xff, 0xff],
-        8 => [0x8a, 0x8f, 0x96],
-        9 => [0xc0, 0xc0, 0xc0],
-        _ => color.rgb(),
-    };
+    // Convert each index once, even on a sheet with thousands of items.
+    static SCREEN: LazyLock<[[u8; 3]; 256]> = LazyLock::new(|| {
+        std::array::from_fn(|index| match index {
+            0 => [0, 0, 0], // ByBlock, never drawn.
+            1 => [0xff, 0x4a, 0x4a],
+            2 => [0xff, 0xff, 0x3a],
+            3 => [0x3a, 0xff, 0x3a],
+            4 => [0x3a, 0xff, 0xff],
+            5 => [0x4f, 0x7c, 0xff],
+            6 => [0xff, 0x4a, 0xff],
+            7 => [0xff, 0xff, 0xff],
+            8 => [0x8a, 0x8f, 0x96],
+            9 => [0xc0, 0xc0, 0xc0],
+            _ => lift_dark(Color(index as u8).rgb()),
+        })
+    });
+    let [r, g, b] = SCREEN[usize::from(color.0)];
     [r, g, b, 255]
+}
+
+fn linear(channel: u8) -> f64 {
+    let c = f64::from(channel) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb(c: f64) -> u8 {
+    let value = if c <= 0.0031308 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (255.0 * value).round() as u8
+}
+
+/// WCAG relative luminance in linear RGB.
+fn luminance([r, g, b]: [f64; 3]) -> f64 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn lift_dark(rgb: [u8; 3]) -> [u8; 3] {
+    // Compress the dark shades into a band below pure red (ACI 10).
+    // The darkest blue (178) still clears 3.2:1 after rounding to bytes.
+    const FLOOR: f64 = 0.171;
+    const KNEE: f64 = 0.21;
+    let channels = rgb.map(linear);
+    let light = luminance(channels);
+    if light >= KNEE {
+        return rgb;
+    }
+
+    // Some hues, especially blue, cannot reach the knee even at full
+    // intensity. Give their shades the full band to stay distinct.
+    let [r, g, b] = channels;
+    let peak = r.max(g).max(b);
+    let full = light / peak;
+    let target = FLOOR + (KNEE - FLOOR) * light / KNEE.min(full);
+    if target <= full {
+        return channels.map(|c| srgb(c * target / light));
+    }
+
+    // At full intensity, mix in just enough white to reach the target.
+    let white = (target - full) / (1.0 - full);
+    channels.map(|c| srgb(c / peak * (1.0 - white) + white))
 }
 
 /// The sheet of paper, `[left, bottom, right, top]`: the paper the record
@@ -850,6 +903,77 @@ mod tests {
     }
 
     #[test]
+    fn standard_screen_colours_keep_the_frames_palette() {
+        assert_eq!(screen_rgba(Color(0)), [0, 0, 0, 255]);
+        let standard = [
+            [255, 74, 74],
+            [255, 255, 58],
+            [58, 255, 58],
+            [58, 255, 255],
+            [79, 124, 255],
+            [255, 74, 255],
+            [255, 255, 255],
+            [138, 143, 150],
+            [192, 192, 192],
+        ];
+        for (i, [r, g, b]) in standard.into_iter().enumerate() {
+            assert_eq!(screen_rgba(Color(i as u8 + 1)), [r, g, b, 255]);
+        }
+    }
+
+    #[test]
+    fn every_index_reads_on_model_space_and_keeps_its_paper_colour() {
+        let background = luminance([0x21, 0x28, 0x30].map(linear));
+        for index in 1..=255 {
+            let color = Color(index);
+            let [r, g, b, a] = screen_rgba(color);
+            let contrast = (luminance([r, g, b].map(linear)) + 0.05) / (background + 0.05);
+            assert!(contrast >= 3.2, "ACI {index}: {contrast}:1");
+            assert_eq!(a, 255);
+            if index > 9 && luminance(color.rgb().map(linear)) >= 0.21 {
+                assert_eq!([r, g, b], color.rgb(), "ACI {index}");
+            }
+            let [r, g, b] = color.on_paper();
+            assert_eq!(rgba(color), [r, g, b, 255], "ACI {index}");
+        }
+    }
+
+    #[test]
+    fn screen_greys_stay_neutral_and_get_strictly_lighter() {
+        let mut previous = 0;
+        for index in 250..=255 {
+            let [r, g, b, _] = screen_rgba(Color(index));
+            assert!(r == g && g == b && r > previous, "ACI {index}");
+            previous = r;
+        }
+    }
+
+    #[test]
+    fn screen_shades_keep_their_dominant_channels_and_order() {
+        // Each hue has two interleaved runs of five shades, light to dark.
+        for index in 10..=249 {
+            let original = Color(index).rgb();
+            let [r, g, b, _] = screen_rgba(Color(index));
+            let screen = [r, g, b];
+            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                assert_eq!(
+                    screen[i].cmp(&screen[j]),
+                    original[i].cmp(&original[j]),
+                    "ACI {index}"
+                );
+            }
+            if index % 10 < 8 {
+                let [r, g, b, _] = screen_rgba(Color(index + 2));
+                assert!(
+                    luminance(screen.map(linear)) > luminance([r, g, b].map(linear)),
+                    "ACI {index} should be lighter than {}",
+                    index + 2
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_stroke_is_its_segments_each_with_its_pen_and_its_colour_on_paper() {
         let sheet = sheet(
             vec![
@@ -895,8 +1019,7 @@ mod tests {
         assert_eq!(mesh.segment_screen_colors[0], [255, 255, 255, 255]);
         assert_eq!(mesh.segment_colors[3], [255, 0, 0, 255]);
         assert_eq!(mesh.segment_screen_colors[3], [0xff, 0x4a, 0x4a, 255]);
-        // The pure blue the PNG plots is lifted on the dark screen, and an
-        // index past the standard nine shows in its own colour.
+        // Pure blue is lifted on the dark screen. Bright orange stays as is.
         assert_eq!(screen_rgba(Color(5)), [0x4f, 0x7c, 0xff, 255]);
         assert_eq!(rgba(Color(5)), [0, 0, 255, 255]);
         assert_eq!(screen_rgba(Color(30)), [255, 127, 0, 255]);
